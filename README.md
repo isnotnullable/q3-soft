@@ -9,7 +9,9 @@ Useful in VMs, on remote desktops, on CI machines and as a deterministic
 reference picture for testing other renderers.
 
 **Status:** early. The benchmark and golden-image harness work with the
-OpenGL 1 renderer; the software renderer is being built. What's done, in
+OpenGL 1 renderer. The software renderer opens its own window with no GPU
+and draws menus and the console; the 3D view goes through the same plain C
+reference path and is being checked against OpenGL 1 next. What's done, in
 progress and planned, and every change, is in
 [SOFT_CHANGES.md](SOFT_CHANGES.md), the project's one living document.
 

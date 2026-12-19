@@ -51,8 +51,11 @@ sampling, for example) is an option, off by default.
 - **Phase 1, repository and harness** (branch `phase1-harness`): fork set-up,
   this document, CI for Windows x64, Linux x64 and macOS ARM64, the
   benchmark kit and golden-image tests working with `renderer_opengl1`.
-- **Phase 2, non-GL window** (branch `phase2-window`): `renderer_soft` opens a
-  window with no GL context, presents a 32-bit frame and draws 2D.
+- **Phase 2, non-GL window** (branch `phase2-window`, on top of phase 1):
+  `renderer_soft` opens a window with no GL context, presents a 32-bit frame
+  and draws 2D through a software GL 1.1 subset; see
+  [Software renderer](#software-renderer). Waiting on a run with real game
+  data.
 
 ### Open pull requests
 
@@ -152,7 +155,36 @@ rasterizer that takes the `tess` arrays and the stage state (`GLS_*` bits).
 Later phases bin triangles into screen tiles and rasterize tiles on every
 core, in submission order.
 
-Nothing is built yet; phase 2 starts with the window.
+**Phase 2 (branch `phase2-window`): the window and 2D work.** `renderer_soft`
+is built from `renderer_opengl1`'s own sources plus two new files, so the
+front end and back end are id's code unchanged:
+
+- `code/sdl/sdl_swimp.c` takes the place of `sdl_glimp.c`: an SDL window with
+  no GL context, and each frame copied into the window's own surface
+  (`SDL_UpdateWindowSurface`). No OpenGL library is linked or loaded (macOS:
+  the OpenGL framework is left out of the link).
+- `code/renderersoft/sw_gl.c` is the GL 1.1 subset that renderer calls,
+  in plain C on one thread: matrices, vertex arrays and immediate mode,
+  clipping (frustum and user clip plane 0), viewport and depth range,
+  polygon offset, culling, scissor, perspective-correct texcoords and
+  colours, texture environments, nearest and bilinear filtering with
+  per-pixel mip selection, repeat and clamp, alpha test, every blend factor,
+  depth test and write, colour masks, and `glReadPixels` for screenshots.
+  `renderer_opengl1` is told there is one texture unit, so collapsed stages
+  are drawn in two passes, which gives the same picture.
+
+Not yet: stencil (blob shadows only), lines and points (`r_showtris` draws
+nothing), trilinear blending between mip levels, and overbright
+(`GAMMA: software w/ 0 overbright bits`, so lightmapped surfaces will be
+darker than GL1 with hardware gamma until phase 3 does overbright in the
+blend). The world, models, sky and fog already go through this path, as a
+reference that is correct before it is fast.
+
+First check, with a stub game folder of our own (no Quake 3 data), 640x480,
+against `renderer_opengl1` on Mesa llvmpipe: the menu screen matches at
+46.7 dB PSNR with 0.012% of pixels off by more than 8/255; the console
+screen differs only in console text that isn't the same in the two runs
+(each run's log names its renderer) and the blinking cursor.
 
 ## New cvars and commands
 
@@ -165,6 +197,7 @@ Nothing is built yet; phase 2 starts with the window.
 | `cl_timedemoMsec` | 50 | Game time each timedemo frame advances; 10 gives 100 frames a game second |
 | `com_seed` | empty | Fixed random seed, set on the command line |
 | `waitready` | command | Holds a script until the map is in and the game is drawing |
+| `cl_renderer soft` | | Chooses the software renderer (`renderer_soft`) |
 
 `r_bench_present_ms` and `r_bench_jobs_ms` are set by the renderers for the
 benchmark's per-frame split; they aren't settings.
@@ -192,5 +225,6 @@ benchmark's per-frame split; they aren't settings.
 Newest first: short hash, date (UTC), author, one line. Commits before the
 fork are ioquake3's own history.
 
-- (this branch) 2026-12-19 isnotnullable (Opus 5.5): Phase 1 harness: living doc, THIRD_PARTY.md, CI, benchmark kit with 100 fps frame-by-frame timedemos, golden-image runner and compare
+- (phase2-window) 2026-12-19 isnotnullable (Opus 5.5): Phase 2: renderer_soft, a window with no GL and a software GL 1.1 subset under renderer_opengl1
+- `fbdae434` 2026-12-19 isnotnullable (Opus 5.5): Phase 1 harness: living doc, THIRD_PARTY.md, CI, benchmark kit with 100 fps frame-by-frame timedemos, golden-image runner and compare
 - `52088b9e` ioquake3 upstream: General tidy-up to Huff_Decompress (fixes #894), the fork point
