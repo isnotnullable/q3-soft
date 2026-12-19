@@ -34,6 +34,7 @@ typedef struct {
 } cmd_t;
 
 int			cmd_wait;
+static qboolean	(*cmd_waitCondition)( void );	// Cbuf_WaitUntil: hold the buffer until it's true
 cmd_t		cmd_text;
 byte		cmd_text_buf[MAX_CMD_BUFFER];
 
@@ -49,6 +50,18 @@ next frame.  This allows commands like:
 bind g "cmd use rocket ; +attack ; wait ; -attack ; cmd use blaster"
 ============
 */
+/*
+============
+Cbuf_WaitUntil
+
+Hold the rest of the command buffer until cond() is true (checked once a
+frame). Used by the client's waitready command for scripted test scenes.
+============
+*/
+void Cbuf_WaitUntil( qboolean (*cond)( void ) ) {
+	cmd_waitCondition = cond;
+}
+
 void Cmd_Wait_f( void ) {
 	if ( Cmd_Argc() == 2 ) {
 		cmd_wait = atoi( Cmd_Argv( 1 ) );
@@ -188,6 +201,14 @@ void Cbuf_Execute (void)
 			// for next frame
 			cmd_wait--;
 			break;
+		}
+
+		if ( cmd_waitCondition ) {
+			// held by waitready (scripted test scenes): leave the rest
+			// for a later frame until the condition holds
+			if ( !cmd_waitCondition() )
+				break;
+			cmd_waitCondition = NULL;
 		}
 
 		// find a \n or ; line break or comment: // or /* */

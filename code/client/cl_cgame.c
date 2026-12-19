@@ -1064,7 +1064,8 @@ void CL_SetCGameTime( void ) {
 		}
 
 		clc.timeDemoFrames++;
-		cl.serverTime = clc.timeDemoBaseTime + clc.timeDemoFrames * 50;
+		cl.serverTime = clc.timeDemoBaseTime + clc.timeDemoFrames * cl_timedemoMsec->integer;
+		CL_Bench_Frame();
 	}
 
 	while ( cl.serverTime >= cl.snap.serverTime ) {

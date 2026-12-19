@@ -74,6 +74,7 @@ cvar_t	*cl_shownet;
 cvar_t	*cl_showSend;
 cvar_t	*cl_timedemo;
 cvar_t	*cl_timedemoLog;
+cvar_t	*cl_timedemoMsec;
 cvar_t	*cl_autoRecordDemo;
 cvar_t	*cl_aviFrameRate;
 cvar_t	*cl_aviMotionJpeg;
@@ -894,6 +895,7 @@ void CL_DemoCompleted( void )
 					clc.timeDemoMaxDuration,
 					CL_DemoFrameDurationSDev( ) );
 			Com_Printf( "%s", buffer );
+			CL_Bench_Done( clc.timeDemoFrames, time );
 
 			// Write a log of all the frame durations
 			if( cl_timedemoLog && strlen( cl_timedemoLog->string ) > 0 )
@@ -1384,6 +1386,8 @@ void CL_Disconnect( qboolean showMainMenu ) {
 
 	// shutting down the client so enter full screen ui mode
 	Cvar_Set("r_uiFullScreen", "1");
+
+	CL_Bench_Disconnect();
 
 	if ( clc.demorecording ) {
 		CL_StopRecord_f ();
@@ -3578,6 +3582,12 @@ void CL_Init( void ) {
 
 	cl_timedemo = Cvar_Get ("timedemo", "0", 0);
 	cl_timedemoLog = Cvar_Get ("cl_timedemoLog", "", CVAR_ARCHIVE);
+	// game time each timedemo frame advances: 50 is stock Quake 3 (20 pictures
+	// a game second); tools/benchmark uses 10 (100 a game second, frame by frame)
+	cl_timedemoMsec = Cvar_Get ("cl_timedemoMsec", "50", 0);
+	Cvar_CheckRange (cl_timedemoMsec, 1, 50, qtrue);
+	Cvar_SetDescription (cl_timedemoMsec, "Game time in ms each timedemo frame advances (stock 50; benchmarks use 10, 100 frames per game second)");
+	CL_Bench_Init ();
 	cl_autoRecordDemo = Cvar_Get ("cl_autoRecordDemo", "0", CVAR_ARCHIVE);
 	cl_aviFrameRate = Cvar_Get ("cl_aviFrameRate", "25", CVAR_ARCHIVE);
 	cl_aviMotionJpeg = Cvar_Get ("cl_aviMotionJpeg", "1", CVAR_ARCHIVE);

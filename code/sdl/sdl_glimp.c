@@ -1187,7 +1187,11 @@ void GLimp_EndFrame( void )
 	// don't flip if drawing to front buffer
 	if ( Q_stricmp( r_drawBuffer->string, "GL_FRONT" ) != 0 )
 	{
+		// time the swap for the benchmark results (present_ms, cl_bench.c)
+		Uint64 start = SDL_GetPerformanceCounter();
 		SDL_GL_SwapWindow( SDL_window );
+		ri.Cvar_Set( "r_bench_present_ms", va( "%.3f",
+			( SDL_GetPerformanceCounter() - start ) * 1000.0 / SDL_GetPerformanceFrequency() ) );
 	}
 
 	if( r_fullscreen->modified )
