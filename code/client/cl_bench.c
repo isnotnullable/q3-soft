@@ -81,6 +81,8 @@ static cvar_t	*bench_demo;
 static cvar_t	*bench_quit;
 static cvar_t	*bench_shots;		// timedemo frames to screenshot: "100 500 1200"
 static int		shot_pending;		// frame number to screenshot this frame, or 0
+static qboolean	bench_armed;		// a benchmark demo has been asked for: bench_quit may quit
+static int		ready_waits;		// frames waitready has seen the client disconnected
 static cvar_t	*r_bench_present_ms;	// set by the renderer: time spent showing the last frame
 static cvar_t	*r_bench_jobs_ms;		// set by renderer_soft: time its threads worked in the last frame
 
@@ -120,10 +122,25 @@ void CL_Bench_Stage( unsigned long long us )
 		acc_us += us;
 }
 
-/* waitready: the map is in and the game is drawing frames */
+/*
+** waitready: the map is in and the game is drawing frames. If the client
+** stays disconnected (the map didn't load), give up after about 300 frames
+** rather than holding the script, and everything typed, forever.
+*/
 static qboolean CL_Bench_Ready( void )
 {
-	return clc.state == CA_ACTIVE && cl.snap.valid && cls.cgameStarted;
+	if ( clc.state == CA_ACTIVE && cl.snap.valid && cls.cgameStarted )
+	{
+		ready_waits = 0;
+		return qtrue;
+	}
+	if ( clc.state == CA_DISCONNECTED && ++ready_waits > 300 )
+	{
+		Com_Printf( S_COLOR_YELLOW "waitready: no map loaded, going on\n" );
+		ready_waits = 0;
+		return qtrue;
+	}
+	return qfalse;
 }
 
 /*
@@ -133,6 +150,7 @@ static qboolean CL_Bench_Ready( void )
 */
 static void CL_WaitReady_f( void )
 {
+	ready_waits = 0;
 	Cbuf_WaitUntil( CL_Bench_Ready );
 }
 
@@ -454,12 +472,20 @@ static void write_run( FILE *f, int frames, float seconds )
 	fprintf( f, "\n    }" );
 }
 
-/* the client is disconnecting: a benchmark that can't go on mustn't sit
-** hidden forever (no map, no demo...) */
+/* CL_PlayDemo_f, after its own disconnect: a benchmark demo is starting */
+void CL_Bench_Arm( void )
+{
+	bench_armed = bench_out && bench_out->string[0] && bench_quit && bench_quit->integer;
+}
+
+/* the client is disconnecting: when a benchmark demo has ended or failed
+** (no such demo, a drop), quit, so a hidden run never sits there forever */
 void CL_Bench_Disconnect( void )
 {
-	if ( bench_quit && bench_quit->integer && bench_out && bench_out->string[0] )
-		Cbuf_AddText( "quit\n" );
+	if ( !bench_armed )
+		return;
+	bench_armed = qfalse;
+	Cbuf_AddText( "quit\n" );
 }
 
 /* when a timedemo ends, from CL_DemoCompleted */

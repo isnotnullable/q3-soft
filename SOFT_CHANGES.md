@@ -119,7 +119,10 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-The game, renderers and game modules land in `build/Release`. Copy your own
+The game, renderers and game modules land in `build/Release`. To launch it
+with a chosen renderer on Windows, copy the batch files from
+[tools/launch](tools/launch/README.md) (`q3-soft.bat`, `q3-opengl1.bat`,
+`q3-opengl2.bat`) next to `ioquake3.exe`. Copy your own
 `baseq3\pak0.pk3` to `pak8.pk3` into `build\Release\baseq3\` (or set
 `fs_basepath` to your Quake 3 folder) to play or test.
 
@@ -238,6 +241,28 @@ against `renderer_opengl1` on Mesa llvmpipe: the menu screen matches at
 screen differs only in console text that isn't the same in the two runs
 (each run's log names its renderer) and the blinking cursor.
 
+## Fixes from the first code review
+
+A read-only review of phases 1 to 3 found, and this branch fixes:
+
+- `bench_quit 1` quit as soon as the demo started (`demo` disconnects
+  first); now a benchmark is armed only after that, and quits when the demo
+  ends or fails.
+- `com_seed` was read before the command line was parsed, so it never took
+  effect; it is now applied right after.
+- The rasterizer could reverse a triangle's attribute gradients when two
+  vertices had nearly the same depth (a leftover orientation check; the
+  gradients were already right for either winding): wrong depth and
+  texturing on single triangles. The check is gone.
+- `haveClampToEdge` wasn't set, so GL1's code pulled sky texture
+  coordinates in by half a texel, unlike real GL1.
+- `waitready` could hold the console forever if a map didn't load; it now
+  gives up after about 300 frames disconnected.
+- `run-golden.sh` broke on paths with spaces; `charts.py` showed the build
+  year instead of its git hash.
+- Smaller GL details: deleting the bound texture unbinds it, and a depth
+  clear honours the depth mask.
+
 ## New cvars and commands
 
 | Name | Default | What it does |
@@ -278,6 +303,7 @@ benchmark's per-frame split; they aren't settings.
 Newest first: short hash, date (UTC), author, one line. Commits before the
 fork are ioquake3's own history.
 
+- (review-fixes) 2026-12-24 isnotnullable (Opus 5.5): Fixes from the code review (bench_quit, com_seed, gradient flip, sky clamp, waitready, scripts) and launch batch files
 - (phase3-stencil) 2026-12-24 isnotnullable (Opus 5.5): 8-bit stencil buffer (cg_shadows 2, r_measureOverdraw), lines, points and polygon mode line, three new swgl_test scenes
 - (phase3-reference) 2026-12-24 isnotnullable (Opus 5.5): Phase 3: gamma and overbright like GL1, per-quad mips, trilinear, swgl_test conformance test in CI
 - (phase2-window) 2026-12-19 isnotnullable (Opus 5.5): Phase 2: renderer_soft, a window with no GL and a software GL 1.1 subset under renderer_opengl1

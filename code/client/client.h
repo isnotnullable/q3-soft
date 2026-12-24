@@ -653,3 +653,4 @@ void CL_Bench_Frame( void );
 void CL_Bench_BeforeEndFrame( void );
 void CL_Bench_Done( int frames, int msec );
 void CL_Bench_Disconnect( void );
+void CL_Bench_Arm( void );

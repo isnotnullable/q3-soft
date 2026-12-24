@@ -346,6 +346,9 @@ void GLimp_Init( qboolean fixedFunction )
 	glConfig.textureCompression = TC_NONE;
 	glConfig.textureEnvAddAvailable = qfalse;
 	glConfig.numTextureUnits = 1;
+	// sw_gl.c clamps to the edge texel for every non-repeat wrap; GL1 also
+	// skips its half-texel sky inset when this is set, as on any GL 1.2 driver
+	haveClampToEdge = qtrue;
 
 	Q_strncpyz( glConfig.vendor_string, (char *)qglGetString( GL_VENDOR ), sizeof( glConfig.vendor_string ) );
 	Q_strncpyz( glConfig.renderer_string, (char *)qglGetString( GL_RENDERER ), sizeof( glConfig.renderer_string ) );

@@ -482,6 +482,8 @@ static void APIENTRY sw_DeleteTextures( GLsizei n, const GLuint *names ) {
 		if ( names[i] > 0 && names[i] < SW_MAX_TEXTURES ) {
 			SW_FreeTexture( &sw.textures[names[i]] );
 			sw.textures[names[i]].used = qfalse;
+			if ( sw.bound == names[i] )
+				sw.bound = 0;		// GL reverts the binding to texture 0
 			if ( names[i] < sw.nextName )
 				sw.nextName = names[i];
 		}
@@ -695,7 +697,7 @@ static void APIENTRY sw_Clear( GLbitfield mask ) {
 			for ( x = x0; x < x1; x++ )
 				cp[x] = ( cp[x] & keep ) | ( c & ~keep );
 		}
-		if ( mask & GL_DEPTH_BUFFER_BIT ) {
+		if ( ( mask & GL_DEPTH_BUFFER_BIT ) && sw.depthMask ) {
 			for ( x = x0; x < x1; x++ )
 				dp[x] = sw.clearDepth;
 		}
@@ -1077,20 +1079,6 @@ static void SW_RasterTriangle( const swScreenVert_t *v0, const swScreenVert_t *v
 		dfdx[k] = ( d1 * ( p2[1] - p0[1] ) - d2 * ( p1[1] - p0[1] ) ) * inv;
 		dfdy[k] = ( d2 * ( p1[0] - p0[0] ) - d1 * ( p2[0] - p0[0] ) ) * inv;
 	}
-	// the edge function above has the opposite sign convention for y; check
-	// the gradient against vertex 1 so either orientation is right
-	{
-		float ex = p1[0] - p0[0], ey = p1[1] - p0[1];
-		float pred = dfdx[1] * ex + dfdy[1] * ey;
-		float want = attr[1][1] - attr[0][1];
-		if ( fabsf( pred - want ) > fabsf( pred + want ) + 1e-12f ) {
-			for ( k = 0; k < 8; k++ ) {
-				dfdx[k] = -dfdx[k];
-				dfdy[k] = -dfdy[k];
-			}
-		}
-	}
-
 	keep = SW_ColorKeep();
 
 	for ( y = y0; y < y1; y++ ) {

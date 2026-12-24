@@ -54,6 +54,15 @@ def latest(d, demo, ref):
     return runs[-1] if runs else None
 
 
+def build_id(version):
+    """the build's git hash from the version string ("ioq3 1.36_g1a2b3c4 ..."), else its version"""
+    m = re.search(r"_g([0-9a-f]{7,})", version)
+    if m:
+        return m.group(1)
+    parts = version.split()
+    return parts[1] if len(parts) > 1 else (parts[0] if parts else "?")
+
+
 def demos(d):
     seen = []
     for r in d["runs"]:
@@ -174,7 +183,7 @@ def main():
             cell = lambda r: (f"{r['fps']:.1f} (1% low {1000 / r['p99_ms']:.0f})" if r and r.get("p99_ms") else "–")
             ratio = (f"{got['soft']['fps'] / got[BASE]['fps']:.2f}x" if got["soft"] and got[BASE] else "–")
             table.append(f"| {d['system']['cpu']}, {d['system']['logical_cores']} threads | {gpu_of(d)} | {demo} | "
-                         f"{any_run['width']}x{any_run['height']} | {any_run['build'].split()[-1]} | "
+                         f"{any_run['width']}x{any_run['height']} | {build_id(any_run.get('build', ''))} | "
                          f"{cell(got['soft'])} | {cell(got['opengl1'])} | {cell(got['opengl2'])} | {ratio} |")
             name = f"index-{d['_name']}-{demo}.svg"
             if index_chart(d, demo, os.path.join(OUT, name)):
