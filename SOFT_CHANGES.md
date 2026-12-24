@@ -192,5 +192,6 @@ benchmark's per-frame split; they aren't settings.
 Newest first: short hash, date (UTC), author, one line. Commits before the
 fork are ioquake3's own history.
 
+- (this branch) 2026-12-24 isnotnullable (Opus 5.5): LICENSE file with the GPL v2 text, so GitHub shows the project's licence (the MIT LICENSE from the first commit was removed: GPL v2 code can't be relicensed)
 - (this branch) 2026-12-19 isnotnullable (Opus 5.5): Phase 1 harness: living doc, THIRD_PARTY.md, CI, benchmark kit with 100 fps frame-by-frame timedemos, golden-image runner and compare
 - `52088b9e` ioquake3 upstream: General tidy-up to Huff_Decompress (fixes #894), the fork point

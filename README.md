@@ -22,7 +22,8 @@ progress and planned, and every change, is in
   at 100 frames a game second against OpenGL 1.
 - **Golden-image tests:** [tools/scenes](tools/scenes/README.md).
 - **Licence:** GPL v2, like ioquake3 and id's Quake III Arena source release
-  ([COPYING.txt](COPYING.txt)); every external piece is listed in
+  ([LICENSE](LICENSE), the same text as ioquake3's
+  [COPYING.txt](COPYING.txt)); every external piece is listed in
   [THIRD_PARTY.md](THIRD_PARTY.md).
 
 This is not ioquake3 itself. ioquake3's own README follows.
