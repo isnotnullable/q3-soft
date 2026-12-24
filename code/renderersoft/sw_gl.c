@@ -33,10 +33,14 @@ Fifth Floor, Boston, MA  02110-1301  USA
 ** filtering with mip selection per 2x2 quad, nearest or trilinear between
 ** mip levels, REPEAT and CLAMP wrap, alpha test,
 ** every blend factor Quake 3 uses, depth test and write, colour masks,
-** and glReadPixels for screenshots.
+** an 8-bit stencil buffer with every stencil function and the GL 1.1 ops
+** (cg_shadows 2 volume shadows, r_measureOverdraw), lines and points of
+** width 1 and glPolygonMode GL_LINE (r_showtris, r_shownormals),
+** and glReadPixels for colour, depth and stencil.
 **
-** Not yet: stencil (no stencil shadows: cg_shadows 1 blob shadows only),
-** lines and points (r_showtris, r_shownormals draw nothing),
+** Not yet: wide lines and points (glLineWidth is ignored), line stipple,
+** polygon offset for lines, glPolygonMode GL_POINT (drawn filled), lines
+** and points through glDrawElements (renderer_opengl1 only sends triangles),
 ** multitexture (renderer_opengl1 is told there is one texture unit and
 ** draws collapsed stages in two passes, which gives the same picture).
 */
@@ -121,9 +125,17 @@ static struct {
 	float		offsetFactor, offsetUnits;
 	GLenum		texEnv;
 	float		clipPlane[4];		// eye space
+	GLenum		polygonMode;		// GL_FILL or GL_LINE, for both faces
+
+	// stencil: func compares (ref & valueMask) with (stencil & valueMask)
+	GLenum		stencilFunc;
+	int			stencilRef;
+	unsigned	stencilValueMask, stencilWriteMask;
+	GLenum		stencilFail, stencilZFail, stencilZPass;
 
 	float		clearColor[4];
 	float		clearDepth;
+	int			clearStencil;
 
 	// textures
 	swTexture_t	*textures;
@@ -354,13 +366,25 @@ static void APIENTRY sw_ClearColor( GLclampf r, GLclampf g, GLclampf b, GLclampf
 	sw.clearColor[0] = r; sw.clearColor[1] = g; sw.clearColor[2] = b; sw.clearColor[3] = a;
 }
 static void APIENTRY sw_ClearDepth( GLclampd d ) { sw.clearDepth = d; }
-static void APIENTRY sw_ClearStencil( GLint s ) { }
-static void APIENTRY sw_StencilFunc( GLenum func, GLint ref, GLuint mask ) { }
-static void APIENTRY sw_StencilMask( GLuint mask ) { }
-static void APIENTRY sw_StencilOp( GLenum fail, GLenum zfail, GLenum zpass ) { }
+static void APIENTRY sw_ClearStencil( GLint s ) { sw.clearStencil = s; }
+static void APIENTRY sw_StencilFunc( GLenum func, GLint ref, GLuint mask ) {
+	// GL clamps the reference to the buffer's range before masking it
+	sw.stencilFunc = func;
+	sw.stencilRef = ref < 0 ? 0 : ref > 255 ? 255 : ref;
+	sw.stencilValueMask = mask & 255;
+}
+static void APIENTRY sw_StencilMask( GLuint mask ) { sw.stencilWriteMask = mask & 255; }
+static void APIENTRY sw_StencilOp( GLenum fail, GLenum zfail, GLenum zpass ) {
+	sw.stencilFail = fail; sw.stencilZFail = zfail; sw.stencilZPass = zpass;
+}
 static void APIENTRY sw_ShadeModel( GLenum mode ) { }
-static void APIENTRY sw_LineWidth( GLfloat w ) { }
-static void APIENTRY sw_PolygonMode( GLenum face, GLenum mode ) { }
+static void APIENTRY sw_LineWidth( GLfloat w ) { }		// always 1
+static void APIENTRY sw_PolygonMode( GLenum face, GLenum mode ) {
+	// renderer_opengl1 only sets both faces at once (GLS_POLYMODE_LINE);
+	// GL_POINT mode is not used and draws as fill
+	if ( face == GL_FRONT_AND_BACK )
+		sw.polygonMode = mode == GL_LINE ? GL_LINE : GL_FILL;
+}
 static void APIENTRY sw_DrawBuffer( GLenum mode ) { }
 static void APIENTRY sw_Finish( void ) { }
 static void APIENTRY sw_Flush( void ) { }
@@ -380,6 +404,8 @@ static void APIENTRY sw_GetIntegerv( GLenum pname, GLint *params ) {
 	case GL_UNPACK_ALIGNMENT:	*params = 1; break;
 	case GL_VIEWPORT:			params[0] = sw.vpX; params[1] = sw.vpY; params[2] = sw.vpW; params[3] = sw.vpH; break;
 	case GL_MAX_TEXTURE_UNITS_ARB:	*params = 1; break;
+	case GL_STENCIL_BITS:		*params = 8; break;
+	case GL_DEPTH_BITS:			*params = 24; break;	// what sdl_swimp.c reports; the buffer is float
 	default:					*params = 0; break;
 	}
 }
@@ -608,21 +634,25 @@ qboolean SW_InitFramebuffer( int width, int height ) {
 	SW_ShutdownFramebuffer();
 	swFb.color = malloc( (size_t)width * height * sizeof(unsigned) );
 	swFb.depth = malloc( (size_t)width * height * sizeof(float) );
-	if ( !swFb.color || !swFb.depth ) {
+	swFb.stencil = malloc( (size_t)width * height );
+	if ( !swFb.color || !swFb.depth || !swFb.stencil ) {
 		SW_ShutdownFramebuffer();
 		return qfalse;
 	}
 	swFb.width = width;
 	swFb.height = height;
 	memset( swFb.color, 0, (size_t)width * height * sizeof(unsigned) );
+	memset( swFb.stencil, 0, (size_t)width * height );
 	return qtrue;
 }
 
 void SW_ShutdownFramebuffer( void ) {
 	free( swFb.color );
 	free( swFb.depth );
+	free( swFb.stencil );
 	swFb.color = NULL;
 	swFb.depth = NULL;
+	swFb.stencil = NULL;
 	swFb.width = swFb.height = 0;
 }
 
@@ -660,6 +690,7 @@ static void APIENTRY sw_Clear( GLbitfield mask ) {
 	for ( y = y0; y < y1; y++ ) {
 		unsigned	*cp = swFb.color + y * swFb.width;
 		float		*dp = swFb.depth + y * swFb.width;
+		byte		*sp = swFb.stencil + y * swFb.width;
 		if ( mask & GL_COLOR_BUFFER_BIT ) {
 			for ( x = x0; x < x1; x++ )
 				cp[x] = ( cp[x] & keep ) | ( c & ~keep );
@@ -668,11 +699,16 @@ static void APIENTRY sw_Clear( GLbitfield mask ) {
 			for ( x = x0; x < x1; x++ )
 				dp[x] = sw.clearDepth;
 		}
+		if ( mask & GL_STENCIL_BUFFER_BIT ) {
+			// the stencil write mask applies to clears too
+			for ( x = x0; x < x1; x++ )
+				sp[x] = ( sp[x] & ~sw.stencilWriteMask ) | ( sw.clearStencil & sw.stencilWriteMask );
+		}
 	}
 }
 
 static void APIENTRY sw_ReadPixels( GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLvoid *pixels ) {
-	int		comps = ( format == GL_RGB ) ? 3 : ( format == GL_DEPTH_COMPONENT ) ? 1 : 4;
+	int		comps = ( format == GL_RGB ) ? 3 : ( format == GL_DEPTH_COMPONENT || format == GL_STENCIL_INDEX ) ? 1 : 4;
 	int		size = ( format == GL_DEPTH_COMPONENT && type == GL_FLOAT ) ? 4 : 1;
 	int		rowBytes = width * comps * size;
 	int		align = sw.packAlignment > 0 ? sw.packAlignment : 1;
@@ -695,6 +731,9 @@ static void APIENTRY sw_ReadPixels( GLint x, GLint y, GLsizei width, GLsizei hei
 					memcpy( out, &d, 4 );
 				else
 					*out = SW_ClampByte( d );
+			} else if ( format == GL_STENCIL_INDEX ) {
+				// r_measureOverdraw reads the stencil counts back as bytes
+				*out = swFb.stencil[row * swFb.width + sx];
 			} else {
 				unsigned c = swFb.color[row * swFb.width + sx];
 				out[0] = c >> 16; out[1] = c >> 8; out[2] = c;
@@ -844,6 +883,127 @@ static float SW_Factor( GLenum f, const float *src, const float *dst, int c ) {
 	}
 }
 
+static qboolean SW_StencilPass( int stencil ) {
+	int ref = sw.stencilRef & sw.stencilValueMask, val = stencil & sw.stencilValueMask;
+	switch ( sw.stencilFunc ) {
+	case GL_NEVER:		return qfalse;
+	case GL_LESS:		return ref < val;
+	case GL_EQUAL:		return ref == val;
+	case GL_LEQUAL:		return ref <= val;
+	case GL_GREATER:	return ref > val;
+	case GL_NOTEQUAL:	return ref != val;
+	case GL_GEQUAL:		return ref >= val;
+	default:			return qtrue;
+	}
+}
+
+// apply a stencil op to one pixel, through the stencil write mask
+static void SW_StencilUpdate( int ofs, GLenum op ) {
+	int old = swFb.stencil[ofs], val;
+	switch ( op ) {
+	case GL_ZERO:		val = 0; break;
+	case GL_REPLACE:	val = sw.stencilRef; break;
+	case GL_INCR:		val = old < 255 ? old + 1 : 255; break;	// GL 1.1 INCR/DECR saturate
+	case GL_DECR:		val = old > 0 ? old - 1 : 0; break;
+	case GL_INVERT:		val = ~old & 255; break;
+	default:			return;		// GL_KEEP
+	}
+	swFb.stencil[ofs] = ( old & ~sw.stencilWriteMask ) | ( val & sw.stencilWriteMask );
+}
+
+// colour bits glColorMask protects, as a mask over 0xAARRGGBB
+static unsigned SW_ColorKeep( void ) {
+	unsigned keep = 0;
+	if ( !sw.colorMask[0] ) keep |= 0x00ff0000;
+	if ( !sw.colorMask[1] ) keep |= 0x0000ff00;
+	if ( !sw.colorMask[2] ) keep |= 0x000000ff;
+	if ( !sw.colorMask[3] ) keep |= 0xff000000;
+	return keep;
+}
+
+/*
+** Everything after the fragment's colour is known, in GL's order: alpha
+** test, stencil test, depth test, blending, then the masked writes. src is
+** 0..255 per channel, ofs the pixel's index in the framebuffer, keep the
+** colour bits masked off (SW_ColorKeep). The stencil buffer changes even
+** when the fragment is then discarded or colour writes are off: shadow
+** volumes rely on both. With the stencil test disabled the stencil buffer
+** is left alone, and with the depth test disabled the depth test passes.
+*/
+static void SW_Fragment( int ofs, float z, const float *src, unsigned keep ) {
+	float		dst[4], out[4];
+	unsigned	c, n;
+	int			i;
+
+	if ( sw.alphaTest && !SW_AlphaPass( src[3] ) )
+		return;
+	if ( sw.stencilTest && !SW_StencilPass( swFb.stencil[ofs] ) ) {
+		SW_StencilUpdate( ofs, sw.stencilFail );
+		return;
+	}
+	if ( sw.depthTest && !SW_DepthPass( z, swFb.depth[ofs] ) ) {
+		if ( sw.stencilTest )
+			SW_StencilUpdate( ofs, sw.stencilZFail );
+		return;
+	}
+	if ( sw.stencilTest )
+		SW_StencilUpdate( ofs, sw.stencilZPass );
+
+	c = swFb.color[ofs];
+	if ( sw.blend ) {
+		dst[0] = ( c >> 16 ) & 255; dst[1] = ( c >> 8 ) & 255; dst[2] = c & 255; dst[3] = c >> 24;
+		for ( i = 0; i < 4; i++ ) {
+			out[i] = src[i] * SW_Factor( sw.blendSrc, src, dst, i ) + dst[i] * SW_Factor( sw.blendDst, src, dst, i );
+			out[i] = out[i] < 0 ? 0 : out[i] > 255 ? 255 : out[i];
+		}
+	} else {
+		for ( i = 0; i < 4; i++ ) out[i] = src[i];
+	}
+	n = ( (unsigned)( out[3] + 0.5f ) << 24 ) | ( (unsigned)( out[0] + 0.5f ) << 16 ) |
+		( (unsigned)( out[1] + 0.5f ) << 8 ) | (unsigned)( out[2] + 0.5f );
+	swFb.color[ofs] = ( c & keep ) | ( n & ~keep );
+	if ( sw.depthTest && sw.depthMask )
+		swFb.depth[ofs] = z;
+}
+
+// combine a texel with the fragment colour (both 0..255) by the texture environment
+static void SW_TexEnv( const float *tex, float *src ) {
+	int i;
+	switch ( sw.texEnv ) {
+	case GL_REPLACE:
+		for ( i = 0; i < 4; i++ ) src[i] = tex[i];
+		break;
+	case GL_DECAL:
+		for ( i = 0; i < 3; i++ ) src[i] = src[i] + ( tex[i] - src[i] ) * tex[3] / 255.0f;
+		break;
+	case GL_ADD:
+		for ( i = 0; i < 3; i++ ) src[i] = src[i] + tex[i];
+		src[3] = src[3] * tex[3] / 255.0f;
+		break;
+	default:	// GL_MODULATE
+		for ( i = 0; i < 4; i++ ) src[i] = src[i] * tex[i] / 255.0f;
+		break;
+	}
+	for ( i = 0; i < 4; i++ )
+		src[i] = src[i] < 0 ? 0 : src[i] > 255 ? 255 : src[i];
+}
+
+/*
+** The rectangle drawing may touch, as top-down rows: the scissor box (if
+** on) within the framebuffer, and the viewport. Clipping already keeps
+** primitives in the viewport; this only guards against rounding at its
+** edges.
+*/
+static void SW_DrawBounds( int *x0, int *y0, int *x1, int *y1 ) {
+	int vx0 = sw.vpX, vx1 = sw.vpX + sw.vpW;
+	int vy0 = swFb.height - ( sw.vpY + sw.vpH ), vy1 = swFb.height - sw.vpY;
+	SW_ScissorRows( x0, y0, x1, y1 );
+	if ( vx0 > *x0 ) *x0 = vx0;
+	if ( vx1 < *x1 ) *x1 = vx1;
+	if ( vy0 > *y0 ) *y0 = vy0;
+	if ( vy1 < *y1 ) *y1 = vy1;
+}
+
 static float SW_EdgeFn( const float *a, const float *b, float px, float py ) {
 	return ( b[0] - a[0] ) * ( py - a[1] ) - ( b[1] - a[1] ) * ( px - a[0] );
 }
@@ -871,7 +1031,7 @@ static void SW_RasterTriangle( const swScreenVert_t *v0, const swScreenVert_t *v
 	// screen-space gradients of each attribute: f(x,y) = f0 + fx*(x-x0) + fy*(y-y0)
 	float		attr[3][9], dfdx[9], dfdy[9];
 	int			k;
-	unsigned	keep = 0;
+	unsigned	keep;
 
 	if ( area == 0 )
 		return;
@@ -888,17 +1048,7 @@ static void SW_RasterTriangle( const swScreenVert_t *v0, const swScreenVert_t *v
 	maxx = MAX( p0[0], MAX( p1[0], p2[0] ) );
 	miny = MIN( p0[1], MIN( p1[1], p2[1] ) );
 	maxy = MAX( p0[1], MAX( p1[1], p2[1] ) );
-	SW_ScissorRows( &sx0, &sy0, &sx1, &sy1 );
-	// the viewport also bounds drawing (clipping already keeps triangles in it,
-	// this only guards against rounding at its edges)
-	{
-		int vx0 = sw.vpX, vx1 = sw.vpX + sw.vpW;
-		int vy0 = swFb.height - ( sw.vpY + sw.vpH ), vy1 = swFb.height - sw.vpY;
-		if ( vx0 > sx0 ) sx0 = vx0;
-		if ( vx1 < sx1 ) sx1 = vx1;
-		if ( vy0 > sy0 ) sy0 = vy0;
-		if ( vy1 < sy1 ) sy1 = vy1;
-	}
+	SW_DrawBounds( &sx0, &sy0, &sx1, &sy1 );
 	x0 = (int)floorf( minx ); x1 = (int)ceilf( maxx );
 	y0 = (int)floorf( miny ); y1 = (int)ceilf( maxy );
 	if ( x0 < sx0 ) x0 = sx0;
@@ -941,22 +1091,17 @@ static void SW_RasterTriangle( const swScreenVert_t *v0, const swScreenVert_t *v
 		}
 	}
 
-	if ( !sw.colorMask[0] ) keep |= 0x00ff0000;
-	if ( !sw.colorMask[1] ) keep |= 0x0000ff00;
-	if ( !sw.colorMask[2] ) keep |= 0x000000ff;
-	if ( !sw.colorMask[3] ) keep |= 0xff000000;
+	keep = SW_ColorKeep();
 
 	for ( y = y0; y < y1; y++ ) {
 		float		py = y + 0.5f;
-		unsigned	*crow = swFb.color + y * swFb.width;
 		float		*drow = swFb.depth + y * swFb.width;
 		for ( x = x0; x < x1; x++ ) {
 			float		px = x + 0.5f;
 			float		w0 = SW_EdgeFn( p1, p2, px, py );
 			float		w1 = SW_EdgeFn( p2, p0, px, py );
 			float		w2 = SW_EdgeFn( p0, p1, px, py );
-			float		dx, dy, z, q, w, src[4], dst[4], out[4];
-			unsigned	c;
+			float		dx, dy, z, q, w, src[4];
 			int			i;
 
 			if ( w0 < 0 || w1 < 0 || w2 < 0 )
@@ -969,7 +1114,10 @@ static void SW_RasterTriangle( const swScreenVert_t *v0, const swScreenVert_t *v
 			z = attr[0][0] + dfdx[0] * dx + dfdy[0] * dy + depthOffset;
 			if ( z < 0 ) z = 0;
 			if ( z > 1 ) z = 1;
-			if ( sw.depthTest && !SW_DepthPass( z, drow[x] ) )
+			// a fragment that fails the depth test is only dropped, unless
+			// the stencil test is on and it has to run the depth-fail op
+			// after the alpha test, so skip the texturing now if we can
+			if ( sw.depthTest && !sw.stencilTest && !SW_DepthPass( z, drow[x] ) )
 				continue;
 
 			q = attr[0][1] + dfdx[1] * dx + dfdy[1] * dy;
@@ -1009,46 +1157,92 @@ static void SW_RasterTriangle( const swScreenVert_t *v0, const swScreenVert_t *v
 						lod = -1;	// magnified
 				}
 				SW_Sample( smp, s, t, lod, tex );
-				switch ( sw.texEnv ) {
-				case GL_REPLACE:
-					for ( i = 0; i < 4; i++ ) src[i] = tex[i];
-					break;
-				case GL_DECAL:
-					for ( i = 0; i < 3; i++ ) src[i] = src[i] + ( tex[i] - src[i] ) * tex[3] / 255.0f;
-					break;
-				case GL_ADD:
-					for ( i = 0; i < 3; i++ ) src[i] = src[i] + tex[i];
-					src[3] = src[3] * tex[3] / 255.0f;
-					break;
-				default:	// GL_MODULATE
-					for ( i = 0; i < 4; i++ ) src[i] = src[i] * tex[i] / 255.0f;
-					break;
-				}
-			}
-			for ( i = 0; i < 4; i++ )
-				src[i] = src[i] < 0 ? 0 : src[i] > 255 ? 255 : src[i];
-
-			if ( sw.alphaTest && !SW_AlphaPass( src[3] ) )
-				continue;
-
-			c = crow[x];
-			if ( sw.blend ) {
-				dst[0] = ( c >> 16 ) & 255; dst[1] = ( c >> 8 ) & 255; dst[2] = c & 255; dst[3] = c >> 24;
-				for ( i = 0; i < 4; i++ ) {
-					out[i] = src[i] * SW_Factor( sw.blendSrc, src, dst, i ) + dst[i] * SW_Factor( sw.blendDst, src, dst, i );
-					out[i] = out[i] < 0 ? 0 : out[i] > 255 ? 255 : out[i];
-				}
+				SW_TexEnv( tex, src );
 			} else {
-				for ( i = 0; i < 4; i++ ) out[i] = src[i];
+				for ( i = 0; i < 4; i++ )
+					src[i] = src[i] < 0 ? 0 : src[i] > 255 ? 255 : src[i];
 			}
-			{
-				unsigned n = ( (unsigned)( out[3] + 0.5f ) << 24 ) | ( (unsigned)( out[0] + 0.5f ) << 16 ) |
-					( (unsigned)( out[1] + 0.5f ) << 8 ) | (unsigned)( out[2] + 0.5f );
-				crow[x] = ( c & keep ) | ( n & ~keep );
-			}
-			if ( sw.depthTest && sw.depthMask )
-				drow[x] = z;
+
+			SW_Fragment( y * swFb.width + x, z, src, keep );
 		}
+	}
+}
+
+// texture level from texel steps per pixel at level 0, as for triangles
+static float SW_Lod( const swSampler_t *smp, float ds, float dt ) {
+	float rho = ds * smp->tex->levels[0].width * ds * smp->tex->levels[0].width +
+		dt * smp->tex->levels[0].height * dt * smp->tex->levels[0].height;
+	if ( rho > 1.0f )
+		return 0.5f * log2f( rho );
+	return rho < 1.0f ? -1 : 0;
+}
+
+/*
+** A line of width 1 in window space, by the diamond-exit rule as GPUs
+** approximate it: an x-major line draws one pixel in each column whose
+** centre lies in [start, end) along the line, in the row the line passes
+** through at that centre (a y-major line likewise, by rows), so the pixel
+** a strip's segments share is drawn once. Depth is interpolated linearly
+** in window space, colour and texture coordinates perspective-correctly;
+** the texture level comes from the step along the line.
+*/
+static void SW_RasterLine( const swScreenVert_t *a, const swScreenVert_t *b, const swSampler_t *smp ) {
+	float		dx = b->x - a->x, dy = b->y - a->y;
+	qboolean	xMajor = fabsf( dx ) >= fabsf( dy );
+	float		start = xMajor ? a->x : a->y, len = ( xMajor ? b->x : b->y ) - start;
+	float		va[8] = { a->z, a->q, a->sq, a->tq, a->rq, a->gq, a->bq, a->aq };
+	float		vb[8] = { b->z, b->q, b->sq, b->tq, b->rq, b->gq, b->bq, b->aq };
+	int			i, i0, i1, step, bx0, by0, bx1, by1, k;
+	unsigned	keep;
+
+	if ( len == 0 )
+		return;
+	SW_DrawBounds( &bx0, &by0, &bx1, &by1 );
+	keep = SW_ColorKeep();
+	if ( len > 0 ) {
+		// centres i + 0.5 with start <= centre < end
+		i0 = (int)ceilf( start - 0.5f );
+		i1 = (int)ceilf( start + len - 0.5f );
+		step = 1;
+	} else {
+		// centres with end < centre <= start
+		i0 = (int)floorf( start - 0.5f );
+		i1 = (int)floorf( start + len - 0.5f );
+		step = -1;
+	}
+
+	for ( i = i0; i != i1; i += step ) {
+		float	t = ( i + 0.5f - start ) / len, f[8], z, w, src[4];
+		int		minor, x, y;
+
+		minor = (int)floorf( xMajor ? a->y + t * dy : a->x + t * dx );
+		x = xMajor ? i : minor;
+		y = xMajor ? minor : i;
+		if ( x < bx0 || x >= bx1 || y < by0 || y >= by1 )
+			continue;
+		for ( k = 0; k < 8; k++ )
+			f[k] = va[k] + ( vb[k] - va[k] ) * t;
+		z = f[0] < 0 ? 0 : f[0] > 1 ? 1 : f[0];
+		if ( sw.depthTest && !sw.stencilTest && !SW_DepthPass( z, swFb.depth[y * swFb.width + x] ) )
+			continue;
+		w = f[1] != 0 ? 1.0f / f[1] : 0;
+		for ( k = 0; k < 4; k++ )
+			src[k] = f[4+k] * w * 255.0f;
+		if ( smp ) {
+			// texture coordinates one pixel further along, for the level
+			float	t2 = t + 1.0f / fabsf( len ), q2, tex[4];
+			float	s1 = f[2] * w, u1 = f[3] * w, s2, u2;
+			q2 = va[1] + ( vb[1] - va[1] ) * t2;
+			q2 = q2 != 0 ? 1.0f / q2 : 0;
+			s2 = ( va[2] + ( vb[2] - va[2] ) * t2 ) * q2;
+			u2 = ( va[3] + ( vb[3] - va[3] ) * t2 ) * q2;
+			SW_Sample( smp, s1, u1, SW_Lod( smp, s2 - s1, u2 - u1 ), tex );
+			SW_TexEnv( tex, src );
+		} else {
+			for ( k = 0; k < 4; k++ )
+				src[k] = src[k] < 0 ? 0 : src[k] > 255 ? 255 : src[k];
+		}
+		SW_Fragment( y * swFb.width + x, z, src, keep );
 	}
 }
 
@@ -1140,7 +1334,99 @@ static void SW_SetupSampler( swSampler_t *smp, qboolean *have ) {
 	smp->mipLinear = t->minFilter == GL_NEAREST_MIPMAP_LINEAR || t->minFilter == GL_LINEAR_MIPMAP_LINEAR;
 }
 
-static void SW_DrawTriangle( const swVertex_t *a, const swVertex_t *b, const swVertex_t *c ) {
+// projection * modelview
+static void SW_MVP( float *mvp ) {
+	SW_MatMul( sw.projection[sw.projDepth], sw.modelview[sw.mvDepth], mvp );
+}
+
+// a vertex into clip and eye space
+static void SW_ClipVertex( const float *mvp, const swVertex_t *v, swClipVertex_t *out ) {
+	SW_Transform( mvp, v->pos, out->clip );
+	SW_Transform( sw.modelview[sw.mvDepth], v->pos, out->eye );
+	out->st[0] = v->st[0];
+	out->st[1] = v->st[1];
+	memcpy( out->rgba, v->rgba, sizeof(out->rgba) );
+}
+
+// a line segment: clipped to the same planes as triangles, then rasterized
+static void SW_DrawLine( const swVertex_t *a, const swVertex_t *b ) {
+	swClipVertex_t	c[2], e[2];
+	swScreenVert_t	scr[2];
+	float			t0 = 0, t1 = 1;
+	int				p, numPlanes = sw.clipPlane0 ? 7 : 6;
+	float			mvp[16];
+	swSampler_t		smp;
+	qboolean		haveTex;
+
+	if ( !swFb.color )
+		return;
+	SW_MVP( mvp );
+	SW_ClipVertex( mvp, a, &c[0] );
+	SW_ClipVertex( mvp, b, &c[1] );
+	// keep the part of the segment, by its parameter, inside every plane
+	for ( p = 0; p < numPlanes; p++ ) {
+		float da = SW_PlaneDist( &c[0], p ), db = SW_PlaneDist( &c[1], p );
+		if ( da < 0 && db < 0 )
+			return;
+		if ( da < 0 )
+			t0 = MAX( t0, da / ( da - db ) );
+		else if ( db < 0 )
+			t1 = MIN( t1, da / ( da - db ) );
+	}
+	if ( t0 >= t1 )
+		return;
+	SW_LerpClip( &c[0], &c[1], t0, &e[0] );
+	SW_LerpClip( &c[0], &c[1], t1, &e[1] );
+	SW_ToScreen( &e[0], &scr[0] );
+	SW_ToScreen( &e[1], &scr[1] );
+	SW_SetupSampler( &smp, &haveTex );
+	SW_RasterLine( &scr[0], &scr[1], haveTex ? &smp : NULL );
+}
+
+// a point of size 1: dropped if outside any clip plane, else the pixel it is in
+static void SW_DrawPoint( const swVertex_t *v ) {
+	swClipVertex_t	c;
+	swScreenVert_t	scr;
+	int				p, numPlanes = sw.clipPlane0 ? 7 : 6, x, y, i, bx0, by0, bx1, by1;
+	float			z, src[4], mvp[16];
+	swSampler_t		smp;
+	qboolean		haveTex;
+
+	if ( !swFb.color )
+		return;
+	SW_MVP( mvp );
+	SW_ClipVertex( mvp, v, &c );
+	for ( p = 0; p < numPlanes; p++ ) {
+		if ( SW_PlaneDist( &c, p ) < 0 )
+			return;
+	}
+	SW_ToScreen( &c, &scr );
+	x = (int)floorf( scr.x );
+	y = (int)floorf( scr.y );
+	SW_DrawBounds( &bx0, &by0, &bx1, &by1 );
+	if ( x < bx0 || x >= bx1 || y < by0 || y >= by1 )
+		return;
+	z = scr.z < 0 ? 0 : scr.z > 1 ? 1 : scr.z;
+	for ( i = 0; i < 4; i++ )
+		src[i] = c.rgba[i] < 0 ? 0 : c.rgba[i] > 1 ? 255 : c.rgba[i] * 255.0f;
+	SW_SetupSampler( &smp, &haveTex );
+	if ( haveTex ) {
+		float tex[4];
+		SW_Sample( &smp, c.st[0], c.st[1], -1, tex );	// one texel, no level to pick
+		SW_TexEnv( tex, src );
+	}
+	SW_Fragment( y * swFb.width + x, z, src, SW_ColorKeep() );
+}
+
+/*
+** A triangle. In glPolygonMode GL_LINE (r_showtris) it is culled as a
+** filled one would be and then its edges are drawn as lines: edges has a
+** bit for each edge (1 a-b, 2 b-c, 4 c-a) so quads and polygons split into
+** triangles leave out their inner diagonals, as GL's edge flags do.
+*/
+#define SW_EDGES_ALL	7
+
+static void SW_DrawTriangle( const swVertex_t *a, const swVertex_t *b, const swVertex_t *c, int edges ) {
 	const swVertex_t	*vs[3] = { a, b, c };
 	swClipVertex_t		poly[SW_MAX_CLIP_VERTS], tmp[SW_MAX_CLIP_VERTS];
 	swScreenVert_t		scr[SW_MAX_CLIP_VERTS];
@@ -1153,14 +1439,9 @@ static void SW_DrawTriangle( const swVertex_t *a, const swVertex_t *b, const swV
 	if ( !swFb.color )
 		return;
 
-	SW_MatMul( sw.projection[sw.projDepth], sw.modelview[sw.mvDepth], mvp );
-	for ( i = 0; i < 3; i++ ) {
-		SW_Transform( mvp, vs[i]->pos, poly[i].clip );
-		SW_Transform( sw.modelview[sw.mvDepth], vs[i]->pos, poly[i].eye );
-		poly[i].st[0] = vs[i]->st[0];
-		poly[i].st[1] = vs[i]->st[1];
-		memcpy( poly[i].rgba, vs[i]->rgba, sizeof(poly[i].rgba) );
-	}
+	SW_MVP( mvp );
+	for ( i = 0; i < 3; i++ )
+		SW_ClipVertex( mvp, vs[i], &poly[i] );
 
 	n = SW_ClipPolygon( poly, 3, tmp );
 	if ( n < 3 )
@@ -1182,6 +1463,16 @@ static void SW_DrawTriangle( const swVertex_t *a, const swVertex_t *b, const swV
 			return;
 		if ( sw.cullMode == GL_FRONT ? front : !front )
 			return;
+	}
+
+	if ( sw.polygonMode == GL_LINE ) {
+		// the original edges, each clipped as a line, so edges made by
+		// clipping are not drawn (polygon offset only applies to fill)
+		for ( i = 0; i < 3; i++ ) {
+			if ( edges & ( 1 << i ) )
+				SW_DrawLine( vs[i], vs[( i + 1 ) % 3] );
+		}
+		return;
 	}
 
 	if ( sw.polygonOffsetFill ) {
@@ -1246,7 +1537,7 @@ static void APIENTRY sw_DrawElements( GLenum mode, GLsizei count, GLenum type, c
 				type == GL_UNSIGNED_SHORT ? ((const GLushort *)indices)[i + k] : ((const GLubyte *)indices)[i + k];
 			SW_FetchArrayVertex( index, &v[k] );
 		}
-		SW_DrawTriangle( &v[0], &v[1], &v[2] );
+		SW_DrawTriangle( &v[0], &v[1], &v[2], SW_EDGES_ALL );
 	}
 }
 
@@ -1263,30 +1554,50 @@ static void SW_EmitImmediate( void ) {
 	int			n = sw.numImmediate, i;
 
 	switch ( sw.beginMode ) {
+	case GL_POINTS:
+		for ( i = 0; i < n; i++ )
+			SW_DrawPoint( &v[i] );
+		break;
+	case GL_LINES:
+		for ( i = 0; i + 1 < n; i += 2 )
+			SW_DrawLine( &v[i], &v[i + 1] );
+		break;
+	case GL_LINE_STRIP:
+	case GL_LINE_LOOP:
+		for ( i = 0; i + 1 < n; i++ )
+			SW_DrawLine( &v[i], &v[i + 1] );
+		if ( sw.beginMode == GL_LINE_LOOP && n > 2 )
+			SW_DrawLine( &v[n - 1], &v[0] );
+		break;
 	case GL_TRIANGLES:
 		for ( i = 0; i + 2 < n; i += 3 )
-			SW_DrawTriangle( &v[i], &v[i + 1], &v[i + 2] );
+			SW_DrawTriangle( &v[i], &v[i + 1], &v[i + 2], SW_EDGES_ALL );
 		break;
 	case GL_TRIANGLE_STRIP:
+		// every edge of a strip or fan is a real edge, even in line mode
 		for ( i = 0; i + 2 < n; i++ ) {
 			if ( i & 1 )
-				SW_DrawTriangle( &v[i + 1], &v[i], &v[i + 2] );
+				SW_DrawTriangle( &v[i + 1], &v[i], &v[i + 2], SW_EDGES_ALL );
 			else
-				SW_DrawTriangle( &v[i], &v[i + 1], &v[i + 2] );
+				SW_DrawTriangle( &v[i], &v[i + 1], &v[i + 2], SW_EDGES_ALL );
 		}
 		break;
 	case GL_TRIANGLE_FAN:
-	case GL_POLYGON:
 		for ( i = 1; i + 1 < n; i++ )
-			SW_DrawTriangle( &v[0], &v[i], &v[i + 1] );
+			SW_DrawTriangle( &v[0], &v[i], &v[i + 1], SW_EDGES_ALL );
+		break;
+	case GL_POLYGON:
+		// only the outline: the first and last triangles add the edges to v[0]
+		for ( i = 1; i + 1 < n; i++ )
+			SW_DrawTriangle( &v[0], &v[i], &v[i + 1], 2 | ( i == 1 ? 1 : 0 ) | ( i + 2 == n ? 4 : 0 ) );
 		break;
 	case GL_QUADS:
 		for ( i = 0; i + 3 < n; i += 4 ) {
-			SW_DrawTriangle( &v[i], &v[i + 1], &v[i + 2] );
-			SW_DrawTriangle( &v[i], &v[i + 2], &v[i + 3] );
+			SW_DrawTriangle( &v[i], &v[i + 1], &v[i + 2], 1 | 2 );
+			SW_DrawTriangle( &v[i], &v[i + 2], &v[i + 3], 2 | 4 );
 		}
 		break;
-	default:	// lines and points: debug views only, not drawn yet
+	default:
 		break;
 	}
 }
@@ -1379,6 +1690,12 @@ void SW_ResetState( void ) {
 	sw.texEnv = GL_MODULATE;
 	sw.clearColor[0] = sw.clearColor[1] = sw.clearColor[2] = sw.clearColor[3] = 0;
 	sw.clearDepth = 1;
+	sw.clearStencil = 0;
+	sw.stencilFunc = GL_ALWAYS;
+	sw.stencilRef = 0;
+	sw.stencilValueMask = sw.stencilWriteMask = 255;
+	sw.stencilFail = sw.stencilZFail = sw.stencilZPass = GL_KEEP;
+	sw.polygonMode = GL_FILL;
 	memset( &sw.vertexArray, 0, sizeof(sw.vertexArray) );
 	memset( &sw.texArray, 0, sizeof(sw.texArray) );
 	memset( &sw.colorArray, 0, sizeof(sw.colorArray) );

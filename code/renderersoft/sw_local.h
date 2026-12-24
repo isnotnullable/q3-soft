@@ -27,8 +27,9 @@ Fifth Floor, Boston, MA  02110-1301  USA
 ** (sdl_swimp.c sets them). Nothing in this library talks to a GPU.
 **
 ** The colour buffer is 32-bit 0xAARRGGBB, stored top row first; the depth
-** buffer is 32-bit float. GL's window coordinates (origin bottom left) are
-** turned into rows at the viewport, scissor and read-back.
+** buffer is 32-bit float; the stencil buffer is 8 bits. GL's window
+** coordinates (origin bottom left) are turned into rows at the viewport,
+** scissor and read-back.
 */
 #ifndef SW_LOCAL_H
 #define SW_LOCAL_H
@@ -48,6 +49,7 @@ typedef struct {
 	int			width, height;		// window size in pixels
 	unsigned	*color;				// width*height, 0xAARRGGBB, top row first
 	float		*depth;				// width*height, 0 near .. 1 far
+	byte		*stencil;			// width*height, 8-bit stencil values
 } swFramebuffer_t;
 
 extern swFramebuffer_t	swFb;

@@ -99,8 +99,9 @@ desktop with bilinear filtering, and always faster than GL1 on llvmpipe on
 the same machine.
 
 Working decisions (confirm or change): fork of ioquake3; Windows x64 first
-with Linux x64 and macOS ARM64 in CI; blob shadows only (`cg_shadows 1`, no
-stencil); strict GL1 parity, with point sampling as a later option.
+with Linux x64 and macOS ARM64 in CI; blob shadows (`cg_shadows 1`) as the
+default, with stencil volume shadows (`cg_shadows 2`) also working since
+Phase 3; strict GL1 parity, with point sampling as a later option.
 
 ## Building
 
@@ -178,8 +179,8 @@ front end and back end are id's code unchanged:
   `renderer_opengl1` is told there is one texture unit, so collapsed stages
   are drawn in two passes, which gives the same picture.
 
-Not yet: stencil (blob shadows only), and lines and points (`r_showtris`
-draws nothing). The world, models, sky and fog already go through this path,
+Not yet in Phase 2: stencil (blob shadows only), and lines and points
+(`r_showtris` drew nothing); both came in Phase 3, below. The world, models, sky and fog already go through this path,
 as a reference that is correct before it is fast.
 
 **Phase 3 (branch `phase3-reference`), in progress:**
@@ -195,7 +196,20 @@ as a reference that is correct before it is fast.
   across the quad, like a GPU; and **trilinear** filtering
   (`GL_LINEAR_MIPMAP_LINEAR`), blending the two levels around the computed
   level.
-- **Conformance test, `swgl_test`** (`-DBUILD_SWGL_TEST=ON`): draws 8 scenes
+- **8-bit stencil buffer** (branch `phase3-stencil`): every stencil function
+  with reference and value mask, the write mask, `KEEP`/`ZERO`/`REPLACE`/
+  `INCR`/`DECR`/`INVERT` (saturating), stencil clears under the scissor, and
+  GL's fragment order (alpha, stencil, depth; the fail and depth-fail ops run
+  on discarded fragments, and with colour writes off). `renderer_soft` now
+  reports 8 stencil bits (0 with `r_stencilbits 0`), so `cg_shadows 2` volume
+  shadows and `r_measureOverdraw` (stencil read-back) work as in GL1.
+- **Lines and points of width 1** (branch `phase3-stencil`): `GL_LINES`,
+  `GL_LINE_STRIP`, `GL_LINE_LOOP` and `GL_POINTS`, clipped to the frustum and
+  user plane, drawn by a diamond-exit-style rule with depth, colour and
+  texture interpolated, and `glPolygonMode GL_LINE` (outlines without the
+  inner diagonals of quads), so `r_showtris` and `r_shownormals` draw.
+  `glLineWidth` other than 1 is ignored.
+- **Conformance test, `swgl_test`** (`-DBUILD_SWGL_TEST=ON`): draws 11 scenes
   from generated textures and geometry (no game data) with exactly the same
   GL calls, once through the software subset and once through a real OpenGL,
   and `tools/scenes/compare.py` compares them. CI runs it on Mesa llvmpipe on
@@ -211,6 +225,9 @@ as a reference that is correct before it is fast.
   | polyoffset | decal with GL1's polygon offset on a slanted wall | 64.6 dB | 0% |
   | cullcliprange | front/back culling, user clip plane, depth range hack, scissor | 69.0 dB | 0% |
   | wrapfilter | nearest/linear magnification, repeat/clamp, vertex colours | 64.0 dB | 0% |
+  | stencil | shadow volumes: `INCR`/`DECR` with front/back culling, colour and depth writes off, then `NOTEQUAL 0` darkening | 53.8 dB | 0.009% |
+  | stencilops | `REPLACE`, `INVERT`, `INCR`/`DECR` saturation, `ZERO` on fail, depth-fail op, write and value masks, scissored stencil clear, all 8 functions | 54.3 dB | 0% |
+  | lines | line list, strip, loop and points over textured geometry with depth test, through the near plane and off screen; polygon mode line | 48.8 dB | 0.007% |
 
   Per-pixel mip selection (the first try) failed the floor scene at 43 dB
   with 0.7% of pixels off along mip boundaries; per-quad selection fixed it.
@@ -261,6 +278,7 @@ benchmark's per-frame split; they aren't settings.
 Newest first: short hash, date (UTC), author, one line. Commits before the
 fork are ioquake3's own history.
 
+- (phase3-stencil) 2026-12-24 isnotnullable (Opus 5.5): 8-bit stencil buffer (cg_shadows 2, r_measureOverdraw), lines, points and polygon mode line, three new swgl_test scenes
 - (phase3-reference) 2026-12-24 isnotnullable (Opus 5.5): Phase 3: gamma and overbright like GL1, per-quad mips, trilinear, swgl_test conformance test in CI
 - (phase2-window) 2026-12-19 isnotnullable (Opus 5.5): Phase 2: renderer_soft, a window with no GL and a software GL 1.1 subset under renderer_opengl1
 - `fbdae434` 2026-12-19 isnotnullable (Opus 5.5): Phase 1 harness: living doc, THIRD_PARTY.md, CI, benchmark kit with 100 fps frame-by-frame timedemos, golden-image runner and compare

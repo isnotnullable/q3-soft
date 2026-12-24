@@ -270,7 +270,10 @@ static qboolean GLimp_SetMode( int mode, qboolean fullscreen, qboolean noborder 
 
 	glConfig.colorBits = 32;
 	glConfig.depthBits = 24;
-	glConfig.stencilBits = 0;	// no stencil yet: blob shadows only
+	// sw_gl.c has an 8-bit stencil buffer, so cg_shadows 2 volume shadows and
+	// r_measureOverdraw work (both need stencilBits >= 4); r_stencilbits 0
+	// turns it off as it does for GL1
+	glConfig.stencilBits = r_stencilbits->integer > 0 ? 8 : 0;
 	glConfig.stereoEnabled = qfalse;
 	return qtrue;
 }

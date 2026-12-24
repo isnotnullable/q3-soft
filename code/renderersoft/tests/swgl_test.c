@@ -27,7 +27,8 @@ Fifth Floor, Boston, MA  02110-1301  USA
 ** game data), each exercising what Quake 3's shaders use: perspective
 ** texturing with mipmaps, every blend mode, alpha test, multi-pass depth
 ** EQUAL, polygon offset, culling, the user clip plane, depth range, scissor,
-** wrap modes and vertex colours. "soft" draws them with sw_gl.c; "gl" draws
+** wrap modes, vertex colours, the stencil buffer (cg_shadows 2 volume
+** shadows) and lines and points (r_showtris, r_shownormals). "soft" draws them with sw_gl.c; "gl" draws
 ** the very same calls through an OpenGL context (on a machine with no GPU,
 ** Mesa llvmpipe), and each scene is saved as <scene>-<renderer>.tga.
 ** tools/scenes/compare.py then compares the two sets.
@@ -199,9 +200,15 @@ static void Reset( void ) {
 	qglDepthRange( 0, 1 );
 	qglClearColor( 0.1f, 0.1f, 0.15f, 1 );
 	qglClearDepth( 1 );
+	qglClearStencil( 0 );
 	qglDepthMask( GL_TRUE );
 	qglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
-	qglClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT );
+	qglStencilMask( 255 );
+	qglClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
+	qglDisable( GL_STENCIL_TEST );
+	qglStencilFunc( GL_ALWAYS, 0, 255 );
+	qglStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
+	qglPolygonMode( GL_FRONT_AND_BACK, GL_FILL );
 	qglDisable( GL_BLEND );
 	qglDisable( GL_ALPHA_TEST );
 	qglDisable( GL_CULL_FACE );
@@ -228,6 +235,30 @@ static void Quad( const float *p0, const float *p1, const float *p2, const float
 static void Rect2D( float x, float y, float w, float h, float s0, float t0, float s1, float t1 ) {
 	float a[3] = { x, y, 0 }, b[3] = { x + w, y, 0 }, c[3] = { x + w, y + h, 0 }, d[3] = { x, y + h, 0 };
 	Quad( a, b, c, d, s0, t0, s1, t1 );
+}
+
+// an untextured 2D rectangle at a depth (Ortho maps eye z 0..-1 to depth 0..1)
+static void FlatRect( float x, float y, float w, float h, float depth ) {
+	float a[3] = { x, y, -depth }, b[3] = { x + w, y, -depth }, c[3] = { x + w, y + h, -depth }, d[3] = { x, y + h, -depth };
+	Quad( a, b, c, d, 0, 0, 1, 1 );
+}
+
+// a closed box, every face counter-clockwise seen from outside
+static void Box( const float *mins, const float *maxs ) {
+	static const int faces[6][4] = {
+		{ 0, 1, 3, 2 }, { 4, 6, 7, 5 },		// -x, +x
+		{ 0, 4, 5, 1 }, { 2, 3, 7, 6 },		// -y, +y
+		{ 0, 2, 6, 4 }, { 1, 5, 7, 3 },		// -z, +z
+	};
+	float	v[8][3];
+	int		i;
+	for ( i = 0; i < 8; i++ ) {
+		v[i][0] = ( i & 4 ) ? maxs[0] : mins[0];
+		v[i][1] = ( i & 2 ) ? maxs[1] : mins[1];
+		v[i][2] = ( i & 1 ) ? maxs[2] : mins[2];
+	}
+	for ( i = 0; i < 6; i++ )
+		Quad( v[faces[i][0]], v[faces[i][1]], v[faces[i][2]], v[faces[i][3]], 0, 0, 1, 1 );
 }
 
 // a long floor receding from the eye, through vertex arrays and glDrawElements
@@ -412,6 +443,204 @@ static void Scene_WrapFilter( void ) {	// nearest/linear magnification, repeat/c
 	qglEnd();
 }
 
+static void Scene_Stencil( void ) {		// cg_shadows 2: volumes counted in the stencil buffer, then darkened
+	static const float	boxes[3][2][3] = {
+		{ { -40, -60, -90 }, { 5, 0, -50 } },		// straddles the floor
+		{ { -15, -50, -75 }, { 30, -10, -35 } },	// overlaps the first: still darkened once
+		{ { 40, -10, -120 }, { 70, 20, -90 } },		// floats above the floor: no shadow
+	};
+	int i;
+	Reset();
+	Perspective( 75 );
+	qglBindTexture( GL_TEXTURE_2D, texChecker );
+	Floor( -24, 512, 8 );
+
+	// RB_ShadowTessEnd: no colour or depth writes, front faces add, back faces take away
+	qglDisable( GL_TEXTURE_2D );
+	qglColorMask( GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE );
+	qglDepthMask( GL_FALSE );
+	qglEnable( GL_STENCIL_TEST );
+	qglStencilFunc( GL_ALWAYS, 1, 255 );
+	qglEnable( GL_CULL_FACE );
+	for ( i = 0; i < 3; i++ ) {
+		qglCullFace( GL_BACK );
+		qglStencilOp( GL_KEEP, GL_KEEP, GL_INCR );
+		Box( boxes[i][0], boxes[i][1] );
+		qglCullFace( GL_FRONT );
+		qglStencilOp( GL_KEEP, GL_KEEP, GL_DECR );
+		Box( boxes[i][0], boxes[i][1] );
+	}
+	qglDisable( GL_CULL_FACE );
+	qglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	qglDepthMask( GL_TRUE );
+
+	// RB_ShadowFinish: darken where the count isn't zero
+	qglStencilFunc( GL_NOTEQUAL, 0, 255 );
+	qglStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
+	qglEnable( GL_BLEND );
+	qglBlendFunc( GL_DST_COLOR, GL_ZERO );
+	qglColor3f( 0.6f, 0.6f, 0.6f );
+	{
+		float a[3] = { -100, 100, -10 }, b[3] = { 100, 100, -10 }, c[3] = { 100, -100, -10 }, d[3] = { -100, -100, -10 };
+		Quad( a, b, c, d, 0, 0, 1, 1 );
+	}
+	qglDisable( GL_STENCIL_TEST );
+}
+
+static void Scene_StencilOps( void ) {	// REPLACE, INVERT, INCR/DECR saturation, write and value masks, depth-fail op
+	static const struct { GLenum f; int ref, mask; float r, g, b; } shows[] = {
+		{ GL_EQUAL, 0x03, 0xff, 1, 0, 0 },		{ GL_EQUAL, 0x05, 0xff, 0, 1, 0 },
+		{ GL_EQUAL, 0x85, 0xff, 0, 0, 1 },		{ GL_EQUAL, 0x0a, 0x0f, 1, 1, 0 },
+		{ GL_LESS, 0x7f, 0xff, 0, 1, 1 },		{ GL_GEQUAL, 0x11, 0xff, 1, 0, 1 },
+		{ GL_EQUAL, 0xff, 0xff, 1, 1, 1 },		{ GL_EQUAL, 0x00, 0xff, 0.5f, 0.2f, 0 },
+		{ GL_EQUAL, 0x40, 0xff, 0, 0.5f, 0.2f },	{ GL_GREATER, 0x80, 0xf0, 0.3f, 0, 0.6f },
+		{ GL_LEQUAL, 0x7a, 0xfe, 0.6f, 0.6f, 0.2f },	{ GL_NOTEQUAL, 0x80, 0xff, 0.1f, 0.3f, 0.1f },
+		{ GL_NEVER, 0, 0xff, 1, 1, 1 },
+	};
+	unsigned i;
+	Reset();
+	Ortho();
+	qglDisable( GL_DEPTH_TEST );
+	qglBindTexture( GL_TEXTURE_2D, texChecker );
+	Rect2D( 0, 0, W, H, 0, 0, 2, 1.5f );
+	qglDisable( GL_TEXTURE_2D );
+
+	// clear to 0x80, a scissored corner to 0x11
+	qglClearStencil( 0x80 );
+	qglClear( GL_STENCIL_BUFFER_BIT );
+	qglEnable( GL_SCISSOR_TEST );
+	qglScissor( 0, 0, 40, 40 );
+	qglClearStencil( 0x11 );
+	qglClear( GL_STENCIL_BUFFER_BIT );
+	qglDisable( GL_SCISSOR_TEST );
+
+	// with colour writes off, as shadow volumes draw
+	qglColorMask( GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE );
+	qglEnable( GL_STENCIL_TEST );
+	qglStencilFunc( GL_ALWAYS, 0x03, 0xff );
+	qglStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+	FlatRect( 20, 20, 180, 120, 0 );				// 0x03
+	qglStencilMask( 0x0f );
+	qglStencilFunc( GL_ALWAYS, 0xf5, 0xff );
+	FlatRect( 120, 80, 100, 90, 0 );				// low bits only: 0x05 over A, 0x85 outside
+	qglStencilMask( 0xff );
+	qglStencilOp( GL_KEEP, GL_KEEP, GL_INVERT );
+	FlatRect( 60, 150, 180, 60, 0 );				// 0x7f, 0xfa, 0x7a
+	// saturation: 254 + 3 is 255, 1 - 3 is 0
+	qglStencilFunc( GL_ALWAYS, 254, 0xff );
+	qglStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+	FlatRect( 250, 10, 60, 50, 0 );
+	qglStencilFunc( GL_ALWAYS, 1, 0xff );
+	FlatRect( 250, 70, 60, 50, 0 );
+	qglStencilOp( GL_KEEP, GL_KEEP, GL_INCR );
+	for ( i = 0; i < 3; i++ )
+		FlatRect( 250, 10, 60, 50, 0 );
+	qglStencilOp( GL_KEEP, GL_KEEP, GL_DECR );
+	for ( i = 0; i < 3; i++ )
+		FlatRect( 250, 70, 60, 50, 0 );
+	// the fail op: a test that never passes zeroes where it is drawn
+	qglStencilFunc( GL_NEVER, 0, 0xff );
+	qglStencilOp( GL_ZERO, GL_KEEP, GL_KEEP );
+	FlatRect( 280, 130, 30, 100, 0 );
+
+	// the depth-fail op: an occluder in the depth buffer, then a rect behind it
+	qglStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
+	qglEnable( GL_DEPTH_TEST );
+	qglDepthFunc( GL_LESS );
+	FlatRect( 10, 180, 60, 50, 0.3f );			// stencil KEEP; depth 0.3 written
+	qglDepthMask( GL_FALSE );
+	qglStencilFunc( GL_ALWAYS, 0x40, 0xff );
+	qglStencilOp( GL_KEEP, GL_REPLACE, GL_INVERT );
+	FlatRect( 40, 200, 70, 35, 0.6f );			// 0x40 behind, inverted beside
+	qglDepthMask( GL_TRUE );
+	qglDisable( GL_DEPTH_TEST );
+	qglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+
+	// show each value with a translucent full-screen pass
+	qglStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
+	qglEnable( GL_BLEND );
+	qglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
+	for ( i = 0; i < sizeof(shows) / sizeof(shows[0]); i++ ) {
+		qglStencilFunc( shows[i].f, shows[i].ref, shows[i].mask );
+		qglColor4f( shows[i].r, shows[i].g, shows[i].b, 0.5f );
+		FlatRect( 0, 0, W, H, 0 );
+	}
+	qglDisable( GL_STENCIL_TEST );
+}
+
+static void Scene_Lines( void ) {	// lines, strips, loops and points over textured, depth-tested geometry
+	float	a[3] = { -60, -40, -130 }, b[3] = { 60, -40, -130 }, c[3] = { 60, 40, -130 }, d[3] = { -60, 40, -130 };
+	int		i;
+	Reset();
+	Perspective( 75 );
+	qglBindTexture( GL_TEXTURE_2D, texChecker );
+	Floor( -24, 512, 8 );
+	qglBindTexture( GL_TEXTURE_2D, texLight );
+	Quad( a, b, c, d, 0, 0, 1, 1 );				// a wall for lines to pass behind
+	qglDisable( GL_TEXTURE_2D );
+
+	// a line list: through the wall, behind it, along the floor, out of the screen,
+	// and one through the near plane
+	qglBegin( GL_LINES );
+	qglColor3f( 1, 0, 0 ); qglVertex3f( -90, -10, -100 );
+	qglColor3f( 1, 1, 0 ); qglVertex3f( 90, 10, -170 );
+	qglColor3f( 0, 1, 0 ); qglVertex3f( -40, 30, -200 );
+	qglColor3f( 0, 1, 1 ); qglVertex3f( 50, -20, -180 );
+	qglColor3f( 1, 0.5f, 0 ); qglVertex3f( -200, -23, -60 );
+	qglColor3f( 0.5f, 0, 1 ); qglVertex3f( 300, -23, -400 );
+	qglColor3f( 1, 1, 1 ); qglVertex3f( -20, -20, 20 );		// behind the eye
+	qglColor3f( 0, 0, 1 ); qglVertex3f( 30, 15, -120 );
+	qglColor3f( 1, 0, 1 ); qglVertex3f( 70, 50, -100 );
+	qglColor3f( 0, 1, 0 ); qglVertex3f( 70, -60, -100 );	// steep
+	qglEnd();
+
+	// a strip zigzagging in and out of the wall
+	qglBegin( GL_LINE_STRIP );
+	for ( i = 0; i < 9; i++ ) {
+		qglColor3f( i / 8.0f, 1 - i / 8.0f, 0.5f );
+		qglVertex3f( -80 + i * 20, ( i & 1 ) ? 20 : -5, ( i & 1 ) ? -150 : -115 );
+	}
+	qglEnd();
+
+	// a loop, blended
+	qglEnable( GL_BLEND );
+	qglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
+	qglColor4f( 1, 1, 1, 0.6f );
+	qglBegin( GL_LINE_LOOP );
+	for ( i = 0; i < 7; i++ )
+		qglVertex3f( 40 * cosf( i * 0.8976f ), 10 + 25 * sinf( i * 0.8976f ), -125 + 10 * cosf( i * 1.7f ) );
+	qglEnd();
+	qglDisable( GL_BLEND );
+
+	// r_showtris: polygon mode line, depth range 0 0
+	qglPolygonMode( GL_FRONT_AND_BACK, GL_LINE );
+	qglDepthRange( 0, 0 );
+	qglColor3f( 1, 1, 1 );
+	{
+		float e[3] = { -100, 30, -160 }, f[3] = { -70, 30, -160 }, g[3] = { -70, 60, -160 }, h[3] = { -100, 60, -160 };
+		Quad( e, f, g, h, 0, 0, 1, 1 );
+	}
+	qglBegin( GL_TRIANGLES );
+	qglVertex3f( 70, 30, -160 ); qglVertex3f( 100, 30, -160 ); qglVertex3f( 85, 60, -160 );
+	qglEnd();
+	qglDepthRange( 0, 1 );
+	qglPolygonMode( GL_FRONT_AND_BACK, GL_FILL );
+
+	// 2D: off the screen's edges, and points
+	Ortho();
+	qglDisable( GL_DEPTH_TEST );
+	qglBegin( GL_LINES );
+	qglColor3f( 1, 0.3f, 0.3f ); qglVertex2f( -30.3f, 200.4f ); qglColor3f( 0.3f, 0.3f, 1 ); qglVertex2f( 350.6f, 222.2f );
+	qglColor3f( 0.3f, 1, 0.3f ); qglVertex2f( 300.7f, -20.1f ); qglVertex2f( 310.2f, 260.8f );
+	qglEnd();
+	qglBegin( GL_POINTS );
+	for ( i = 0; i < 40; i++ ) {
+		qglColor3f( ( i % 3 ) / 2.0f, ( i % 5 ) / 4.0f, 1 );
+		qglVertex2f( 10.3f + i * 7.7f, 232.6f - ( i % 4 ) * 3.1f );
+	}
+	qglEnd();
+}
+
 static const struct { const char *name; void (*fn)( void ); } scenes[] = {
 	{ "floor", Scene_Floor },
 	{ "trilinear", Scene_Trilinear },
@@ -421,6 +650,9 @@ static const struct { const char *name; void (*fn)( void ); } scenes[] = {
 	{ "polyoffset", Scene_PolygonOffset },
 	{ "cullcliprange", Scene_CullClipRange },
 	{ "wrapfilter", Scene_WrapFilter },
+	{ "stencil", Scene_Stencil },
+	{ "stencilops", Scene_StencilOps },
+	{ "lines", Scene_Lines },
 };
 
 static void SaveTGA( const char *path ) {
@@ -462,6 +694,7 @@ int main( int argc, char **argv ) {
 			return 1;
 		}
 		SDL_GL_SetAttribute( SDL_GL_DEPTH_SIZE, 24 );
+		SDL_GL_SetAttribute( SDL_GL_STENCIL_SIZE, 8 );
 		SDL_GL_SetAttribute( SDL_GL_DOUBLEBUFFER, 1 );
 		win = SDL_CreateWindow( "swgl_test", 0, 0, W, H, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN );
 		ctx = win ? SDL_GL_CreateContext( win ) : NULL;
