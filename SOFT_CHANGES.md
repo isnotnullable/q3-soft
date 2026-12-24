@@ -1,0 +1,197 @@
+# q3-soft: what changed
+
+This tree is [ioquake3](https://github.com/ioquake/ioq3) with one goal: a
+**CPU-only renderer** (`renderer_soft`, chosen with `cl_renderer soft`) that
+draws Quake 3 the way `renderer_opengl1` does, at playable rates on a modern
+many-core CPU, with no GPU or 3D driver at all.
+
+This is the project's one living document: the scope rule, what's done, in
+progress and planned, every change by topic, and a per-commit changelog.
+Every pull request updates it in the same change, and checks README.md, this
+file and every other .md file for stale text. [README.md](README.md) covers
+what this is, game data and the licence;
+[THIRD_PARTY.md](THIRD_PARTY.md) lists every external piece.
+
+## Contents
+
+1. [Scope rule](#scope-rule)
+2. [Status](#status)
+3. [Plan](#plan)
+4. [Building](#building)
+5. [Benchmarks](#benchmarks)
+6. [Golden-image tests](#golden-image-tests)
+7. [Software renderer](#software-renderer)
+8. [New cvars and commands](#new-cvars-and-commands)
+9. [Conventions](#conventions)
+10. [Changelog](#changelog)
+
+## Scope rule
+
+**The reference picture is OpenGL 1's.** The software renderer draws the same
+shaders, blending, lightmaps, fog and true colour as `renderer_opengl1`; it is
+never "improved" or given a different look by default. A new look (point
+sampling, for example) is an option, off by default.
+
+- No gameplay changes. Engine changes are limited to what the renderer and
+  its test harness need.
+- No game data in this repository: no `pak*.pk3`, maps, models, textures or
+  reference screenshots. Tests and benchmarks read the player's own `baseq3`
+  from a path on their machine, and golden images live outside the
+  repository.
+- No third-party binaries beyond what ioquake3 itself ships.
+
+## Status
+
+### Done
+
+- Nothing merged yet.
+
+### In progress
+
+- **Phase 1, repository and harness** (branch `phase1-harness`): fork set-up,
+  this document, CI for Windows x64, Linux x64 and macOS ARM64, the
+  benchmark kit and golden-image tests working with `renderer_opengl1`.
+- **Phase 2, non-GL window** (branch `phase2-window`): `renderer_soft` opens a
+  window with no GL context, presents a 32-bit frame and draws 2D.
+
+### Open pull requests
+
+- None yet: the GitHub repository is being created.
+
+## Plan
+
+Each phase ends with golden-image comparisons and a benchmark run recorded
+here.
+
+1. **Repository and harness.** ioquake3 fork, CMake builds and CI on
+   Windows x64, Linux x64, macOS ARM64, this document, the conventions, the
+   benchmark kit and the golden-image runner working with GL1 first, so the
+   reference pictures and fps exist before any software code.
+2. **Non-GL window and present.** `cl_renderer soft` opens a window without
+   GL, clears, draws `DrawStretchPic` quads: menus and console work.
+3. **Single-threaded reference rasterizer** in plain C: perspective-correct
+   texcoords and colour, depth test and write, every blend mode, alpha test,
+   cull, depth range and bias, clamp and repeat, bilinear and mips. World,
+   models, sky, fog, flares and marks through the GL1 front end, one stage at
+   a time. Goal: matches GL1 in every scene within the golden tolerance.
+4. **Threaded tiles.** quake2-modern's thread pool; parallel setup and
+   binning; per-tile raster replayed in submission order; parallel present.
+   Goal: near-linear scaling to 8 cores.
+5. **Fused shader stages.** One per-pixel loop per shader where legal, fog
+   and dynamic lights folded in.
+6. **SIMD.** SSE2 baseline, AVX2 by CPUID, NEON; the C path kept as the
+   reference with pixel-exact tests.
+7. **Profiling round** on the owner's machines (Threadripper 2990WX, Ryzen 7,
+   Bulldozer) against GL1 and GL1 on Mesa llvmpipe, with per-frame indexed
+   charts.
+8. **Options and polish:** point sampling, `r_vertexlight`, resolution
+   scale, screenshots and video capture, a mod compatibility list.
+
+Target: 1080p at 60 fps or better in `demo four` on an 8-core Zen 2/3
+desktop with bilinear filtering, and always faster than GL1 on llvmpipe on
+the same machine.
+
+Working decisions (confirm or change): fork of ioquake3; Windows x64 first
+with Linux x64 and macOS ARM64 in CI; blob shadows only (`cg_shadows 1`, no
+stencil); strict GL1 parity, with point sampling as a later option.
+
+## Building
+
+Same as ioquake3 (CMake). On Windows, in PowerShell from the repository root:
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022"
+cmake --build build --config Release
+```
+
+On Linux and macOS:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+The game, renderers and game modules land in `build/Release`. Copy your own
+`baseq3\pak0.pk3` to `pak8.pk3` into `build\Release\baseq3\` (or set
+`fs_basepath` to your Quake 3 folder) to play or test.
+
+CI (`.github/workflows/build.yml`) builds Linux x64, Windows x64 (MSVC and
+MinGW) and macOS ARM64 on every push and pull request.
+
+## Benchmarks
+
+`tools/benchmark` (from quake2-modern): `benchmark.bat` / `benchmark.ps1` run
+each renderer through `demo four` (and a stress demo when present) and
+write one JSON file per machine, with **every frame's time**. Runs advance
+10 ms of game time a frame (`cl_timedemoMsec 10`), 100 frames a game second,
+so frame N is the same picture in every renderer and `charts.py` indexes each
+frame's speed to OpenGL 1's on the same frame. See
+[tools/benchmark/README.md](tools/benchmark/README.md).
+
+Results (written by `charts.py`):
+
+<!-- bench:begin -->
+No results yet.
+<!-- bench:end -->
+
+## Golden-image tests
+
+`tools/scenes`: `run-golden.ps1` / `run-golden.sh` render chosen frames of a
+demo (`bench_shots`) and scripted scenes in each renderer, and `compare.py`
+compares them with OpenGL 1's pictures (PSNR, share of pixels off by more
+than a tolerance, diff pictures). Reference pictures stay outside the
+repository. See [tools/scenes/README.md](tools/scenes/README.md).
+
+## Software renderer
+
+Design (from the handoff brief): keep `renderer_opengl1`'s front end (BSP,
+PVS, shader parsing, `deformVertexes`, `rgbGen`, `alphaGen`, `tcGen`, `tcMod`,
+curves, models, sky, marks, flares, all already on the CPU) and replace its
+GL back end with a small software GL 1.x subset: a z-buffered triangle
+rasterizer that takes the `tess` arrays and the stage state (`GLS_*` bits).
+Later phases bin triangles into screen tiles and rasterize tiles on every
+core, in submission order.
+
+Nothing is built yet; phase 2 starts with the window.
+
+## New cvars and commands
+
+| Name | Default | What it does |
+|---|---|---|
+| `bench_out` | empty | Benchmark results file a timedemo adds its run to |
+| `bench_demo` | empty | Demo name written into the run |
+| `bench_quit` | 0 | Quit when the benchmark timedemo ends or can't be played |
+| `bench_shots` | empty | Timedemo frame numbers to screenshot (golden images) |
+| `cl_timedemoMsec` | 50 | Game time each timedemo frame advances; 10 gives 100 frames a game second |
+| `com_seed` | empty | Fixed random seed, set on the command line |
+| `waitready` | command | Holds a script until the map is in and the game is drawing |
+
+`r_bench_present_ms` and `r_bench_jobs_ms` are set by the renderers for the
+benchmark's per-frame split; they aren't settings.
+
+## Conventions
+
+- **Privacy:** no personal name or email in commits, files or metadata.
+  Commits use `368814922+isnotnullable@users.noreply.github.com`.
+- **Authors:** the owner's own changes are `isnotnullable`; AI-made commits
+  are `isnotnullable (<model> <version>)`, for example
+  `isnotnullable (Opus 5.5)`.
+- **Timestamps:** commits are made in UTC (`TZ=UTC`) and carry a trailer
+  `Timestamp: YYYY-MM-DDTHH:MM:SS.mmmZ`.
+- **Merges:** pull requests are merged locally with `git merge --no-ff` under
+  `TZ=UTC` with the author tag above, not with GitHub's merge button.
+- **This document** is updated with README.md in the same commit or pull
+  request as every change; before opening or merging a pull request, every
+  `.md` file is checked for stale status, numbers and claims.
+- **Benchmarks** are published with the machine (CPU, GPU) and the build
+  hash.
+- Commands for the owner are given in PowerShell.
+
+## Changelog
+
+Newest first: short hash, date (UTC), author, one line. Commits before the
+fork are ioquake3's own history.
+
+- (this branch) 2026-12-24 isnotnullable (Opus 5.5): LICENSE file with the GPL v2 text, so GitHub shows the project's licence (the MIT LICENSE from the first commit was removed: GPL v2 code can't be relicensed)
+- (this branch) 2026-12-19 isnotnullable (Opus 5.5): Phase 1 harness: living doc, THIRD_PARTY.md, CI, benchmark kit with 100 fps frame-by-frame timedemos, golden-image runner and compare
+- `52088b9e` ioquake3 upstream: General tidy-up to Huff_Decompress (fixes #894), the fork point

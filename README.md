@@ -1,3 +1,35 @@
+# q3-soft
+
+A fork of [ioquake3](https://github.com/ioquake/ioq3) that adds a **CPU-only
+software renderer** for Quake III Arena: `renderer_soft`, chosen with
+`cl_renderer soft`. It aims to draw the game exactly the way ioquake3's
+OpenGL 1 renderer does (same shaders, blending, lightmaps, fog, true colour)
+at playable rates on a modern many-core CPU, with no GPU or 3D driver at all.
+Useful in VMs, on remote desktops, on CI machines and as a deterministic
+reference picture for testing other renderers.
+
+**Status:** early. The benchmark and golden-image harness work with the
+OpenGL 1 renderer; the software renderer is being built. What's done, in
+progress and planned, and every change, is in
+[SOFT_CHANGES.md](SOFT_CHANGES.md), the project's one living document.
+
+- **Game data:** none is included. You need your own copy of Quake III Arena
+  (`baseq3/pak0.pk3` and the point-release paks); tests and benchmarks read
+  it from a path on your machine.
+- **Building:** CMake, as for ioquake3; see
+  [SOFT_CHANGES.md: Building](SOFT_CHANGES.md#building).
+- **Benchmarks:** [tools/benchmark](tools/benchmark/README.md), frame by frame
+  at 100 frames a game second against OpenGL 1.
+- **Golden-image tests:** [tools/scenes](tools/scenes/README.md).
+- **Licence:** GPL v2, like ioquake3 and id's Quake III Arena source release
+  ([LICENSE](LICENSE), the same text as ioquake3's
+  [COPYING.txt](COPYING.txt)); every external piece is listed in
+  [THIRD_PARTY.md](THIRD_PARTY.md).
+
+This is not ioquake3 itself. ioquake3's own README follows.
+
+---
+
 ![Build](https://github.com/ioquake/ioq3/workflows/Build/badge.svg)
 
                    ,---------------------------------------.
