@@ -42,18 +42,18 @@ set(RENDERER_SOFT_BINARY ${RENDERER_SOFT_BASENAME})
 list(APPEND RENDERER_SOFT_BINARY_SOURCES
     ${RENDERER_COMMON_SOURCES}
     ${RENDERER_SOFT_SOURCES}
-    ${SOURCE_DIR}/sdl/sdl_gamma.c
     ${SOURCE_DIR}/sdl/sdl_swimp.c
     ${RENDERER_LIBRARY_SOURCES})
+
+# everything the GL renderers link except OpenGL itself
+set(RENDERER_SOFT_LIBRARIES ${RENDERER_LIBRARIES})
+list(REMOVE_ITEM RENDERER_SOFT_LIBRARIES "-framework OpenGL")
 
 if(USE_RENDERER_DLOPEN)
     list(APPEND RENDERER_SOFT_BINARY_SOURCES ${DYNAMIC_RENDERER_SOURCES})
 
     add_library(${RENDERER_SOFT_BINARY} SHARED ${RENDERER_SOFT_BINARY_SOURCES})
 
-    # everything the GL renderers link except OpenGL itself
-    set(RENDERER_SOFT_LIBRARIES ${RENDERER_LIBRARIES})
-    list(REMOVE_ITEM RENDERER_SOFT_LIBRARIES "-framework OpenGL")
     target_link_libraries(      ${RENDERER_SOFT_BINARY} PRIVATE ${RENDERER_SOFT_LIBRARIES})
     target_include_directories( ${RENDERER_SOFT_BINARY} PRIVATE ${RENDERER_INCLUDE_DIRS})
     target_compile_definitions( ${RENDERER_SOFT_BINARY} PRIVATE ${RENDERER_DEFINITIONS})
@@ -63,3 +63,19 @@ if(USE_RENDERER_DLOPEN)
     set_output_dirs(${RENDERER_SOFT_BINARY})
 endif()
 
+
+# swgl_test: the software GL subset against a real OpenGL, call for call,
+# on generated textures and geometry (no game data). CI runs it on Mesa
+# llvmpipe and compares with tools/scenes/compare.py.
+option(BUILD_SWGL_TEST "Build swgl_test, renderer_soft's GL conformance test" OFF)
+if(BUILD_SWGL_TEST)
+    add_executable(swgl_test
+        ${SOURCE_DIR}/renderersoft/tests/swgl_test.c
+        ${SOURCE_DIR}/renderersoft/sw_gl.c
+        ${SOURCE_DIR}/qcommon/q_shared.c
+        ${SOURCE_DIR}/qcommon/q_math.c)
+    target_include_directories(swgl_test PRIVATE ${RENDERER_INCLUDE_DIRS})
+    target_compile_definitions(swgl_test PRIVATE ${RENDERER_DEFINITIONS})
+    target_link_libraries(swgl_test PRIVATE ${RENDERER_SOFT_LIBRARIES} m)
+    set_output_dirs(swgl_test)
+endif()

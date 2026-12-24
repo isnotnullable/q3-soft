@@ -42,6 +42,16 @@ Fifth Floor, Boston, MA  02110-1301  USA
 
 SDL_Window *SDL_window = NULL;
 
+/*
+** Display gamma, done in software. GL1 sets a hardware gamma ramp for r_gamma
+** and, in fullscreen, for overbright lighting (R_SetColorMappings), and
+** applies the same table to its screenshots. renderer_soft reports gamma
+** support the same way and applies the ramp while copying each frame to the
+** window, so fullscreen and windowed pictures match GL1's in both modes.
+*/
+static byte		gammaTable[3][256];
+static qboolean	gammaIdentity = qtrue;
+
 cvar_t *r_allowResize;
 cvar_t *r_centerWindow;
 
@@ -97,6 +107,20 @@ void GLimp_Minimize( void )
 
 void GLimp_LogComment( char *comment )
 {
+}
+
+void GLimp_SetGamma( unsigned char red[256], unsigned char green[256], unsigned char blue[256] )
+{
+	int i;
+	gammaIdentity = qtrue;
+	for ( i = 0; i < 256; i++ )
+	{
+		gammaTable[0][i] = red[i];
+		gammaTable[1][i] = green[i];
+		gammaTable[2][i] = blue[i];
+		if ( red[i] != i || green[i] != i || blue[i] != i )
+			gammaIdentity = qfalse;
+	}
 }
 
 /*
@@ -312,8 +336,10 @@ void GLimp_Init( qboolean fixedFunction )
 
 	glConfig.driverType = GLDRV_ICD;
 	glConfig.hardwareType = GLHW_GENERIC;
-	// no display gamma: overbright and gamma are applied to the picture
-	glConfig.deviceSupportsGamma = qfalse;
+	// gamma ramp applied in software at present (GLimp_SetGamma), like a
+	// hardware ramp, so r_gamma and fullscreen overbright work as in GL1
+	glConfig.deviceSupportsGamma = !r_ignorehwgamma->integer;
+	gammaIdentity = qtrue;
 	glConfig.textureCompression = TC_NONE;
 	glConfig.textureEnvAddAvailable = qfalse;
 	glConfig.numTextureUnits = 1;
@@ -346,16 +372,32 @@ void GLimp_EndFrame( void )
 
 		if ( SDL_MUSTLOCK( surf ) )
 			SDL_LockSurface( surf );
-		if ( surf->format->format == SDL_PIXELFORMAT_RGB888 || surf->format->format == SDL_PIXELFORMAT_ARGB8888 )
+		qboolean direct = surf->format->format == SDL_PIXELFORMAT_RGB888 || surf->format->format == SDL_PIXELFORMAT_ARGB8888;
+		int y, x;
+		for ( y = 0; y < h; y++ )
 		{
-			int y;
-			for ( y = 0; y < h; y++ )
-				memcpy( (byte *)surf->pixels + y * surf->pitch, swFb.color + y * swFb.width, w * 4 );
-		}
-		else
-		{
-			SDL_ConvertPixels( w, h, SDL_PIXELFORMAT_ARGB8888, swFb.color, swFb.width * 4,
-				surf->format->format, surf->pixels, surf->pitch );
+			const unsigned	*src = swFb.color + y * swFb.width;
+			unsigned		row[8192];
+			unsigned		*dst = direct ? (unsigned *)( (byte *)surf->pixels + y * surf->pitch ) : row;
+
+			if ( !direct && w > (int)ARRAY_LEN( row ) )
+				break;
+			if ( gammaIdentity )
+			{
+				memcpy( dst, src, w * 4 );
+			}
+			else
+			{
+				for ( x = 0; x < w; x++ )
+				{
+					unsigned c = src[x];
+					dst[x] = ( c & 0xff000000 ) | ( gammaTable[0][( c >> 16 ) & 255] << 16 ) |
+						( gammaTable[1][( c >> 8 ) & 255] << 8 ) | gammaTable[2][c & 255];
+				}
+			}
+			if ( !direct )
+				SDL_ConvertPixels( w, 1, SDL_PIXELFORMAT_ARGB8888, row, w * 4,
+					surf->format->format, (byte *)surf->pixels + y * surf->pitch, surf->pitch );
 		}
 		if ( SDL_MUSTLOCK( surf ) )
 			SDL_UnlockSurface( surf );

@@ -51,6 +51,10 @@ sampling, for example) is an option, off by default.
 - **Phase 1, repository and harness** (branch `phase1-harness`): fork set-up,
   this document, CI for Windows x64, Linux x64 and macOS ARM64, the
   benchmark kit and golden-image tests working with `renderer_opengl1`.
+- **Phase 3, reference rasterizer** (branch `phase3-reference`, on top of
+  phase 2): gamma and overbright like GL1, per-quad mips, trilinear, and the
+  `swgl_test` conformance test against Mesa llvmpipe in CI; see
+  [Software renderer](#software-renderer).
 - **Phase 2, non-GL window** (branch `phase2-window`, on top of phase 1):
   `renderer_soft` opens a window with no GL context, presents a 32-bit frame
   and draws 2D through a software GL 1.1 subset; see
@@ -119,7 +123,8 @@ The game, renderers and game modules land in `build/Release`. Copy your own
 `fs_basepath` to your Quake 3 folder) to play or test.
 
 CI (`.github/workflows/build.yml`) builds Linux x64, Windows x64 (MSVC and
-MinGW) and macOS ARM64 on every push and pull request.
+MinGW) and macOS ARM64 on every push and pull request, and on Linux runs
+`swgl_test` against Mesa llvmpipe (see [Software renderer](#software-renderer)).
 
 ## Benchmarks
 
@@ -173,12 +178,42 @@ front end and back end are id's code unchanged:
   `renderer_opengl1` is told there is one texture unit, so collapsed stages
   are drawn in two passes, which gives the same picture.
 
-Not yet: stencil (blob shadows only), lines and points (`r_showtris` draws
-nothing), trilinear blending between mip levels, and overbright
-(`GAMMA: software w/ 0 overbright bits`, so lightmapped surfaces will be
-darker than GL1 with hardware gamma until phase 3 does overbright in the
-blend). The world, models, sky and fog already go through this path, as a
-reference that is correct before it is fast.
+Not yet: stencil (blob shadows only), and lines and points (`r_showtris`
+draws nothing). The world, models, sky and fog already go through this path,
+as a reference that is correct before it is fast.
+
+**Phase 3 (branch `phase3-reference`), in progress:**
+
+- **Gamma and overbright as GL1 does them.** GL1 sets a hardware gamma ramp
+  for `r_gamma` and, in fullscreen only, for overbright lighting
+  (`R_SetColorMappings`), and applies the same table to its screenshots.
+  `renderer_soft` reports gamma support the same way and applies the ramp
+  while copying each frame to the window, so the picture matches GL1's in
+  windowed and fullscreen modes (`r_ignorehwgamma 1` turns it off, as in
+  GL1).
+- **Mip level per 2x2 pixel quad**, from the texture coordinate differences
+  across the quad, like a GPU; and **trilinear** filtering
+  (`GL_LINEAR_MIPMAP_LINEAR`), blending the two levels around the computed
+  level.
+- **Conformance test, `swgl_test`** (`-DBUILD_SWGL_TEST=ON`): draws 8 scenes
+  from generated textures and geometry (no game data) with exactly the same
+  GL calls, once through the software subset and once through a real OpenGL,
+  and `tools/scenes/compare.py` compares them. CI runs it on Mesa llvmpipe on
+  every push. Current results against llvmpipe at 320x240:
+
+  | Scene | What it covers | PSNR | Pixels off > 8/255 |
+  |---|---|---|---|
+  | floor | perspective, mipmaps (`LINEAR_MIPMAP_NEAREST`), repeat | 64.7 dB | 0% |
+  | trilinear | `LINEAR_MIPMAP_LINEAR` | 56.7 dB | 0% |
+  | blend | the 12 blend modes Quake 3 shaders use | 51.6 dB | 0.04% |
+  | alphatest | `GT0`, `LT128`, `GE128` | exact | 0% |
+  | multipass | texture, lightmap with depth `EQUAL` and `DST_COLOR ZERO`, additive pass | 64.7 dB | 0% |
+  | polyoffset | decal with GL1's polygon offset on a slanted wall | 64.6 dB | 0% |
+  | cullcliprange | front/back culling, user clip plane, depth range hack, scissor | 69.0 dB | 0% |
+  | wrapfilter | nearest/linear magnification, repeat/clamp, vertex colours | 64.0 dB | 0% |
+
+  Per-pixel mip selection (the first try) failed the floor scene at 43 dB
+  with 0.7% of pixels off along mip boundaries; per-quad selection fixed it.
 
 First check, with a stub game folder of our own (no Quake 3 data), 640x480,
 against `renderer_opengl1` on Mesa llvmpipe: the menu screen matches at
@@ -205,7 +240,8 @@ benchmark's per-frame split; they aren't settings.
 ## Conventions
 
 - **Privacy:** no personal name or email in commits, files or metadata.
-  Commits use `368814922+isnotnullable@users.noreply.github.com`.
+  Commits use `368814922+isnotnullable@users.noreply.github.com`. The owner
+  is referred to only as **M** in docs, commits and pull requests.
 - **Authors:** the owner's own changes are `isnotnullable`; AI-made commits
   are `isnotnullable (<model> <version>)`, for example
   `isnotnullable (Opus 5.5)`.
@@ -225,6 +261,7 @@ benchmark's per-frame split; they aren't settings.
 Newest first: short hash, date (UTC), author, one line. Commits before the
 fork are ioquake3's own history.
 
+- (phase3-reference) 2026-12-24 isnotnullable (Opus 5.5): Phase 3: gamma and overbright like GL1, per-quad mips, trilinear, swgl_test conformance test in CI
 - (phase2-window) 2026-12-19 isnotnullable (Opus 5.5): Phase 2: renderer_soft, a window with no GL and a software GL 1.1 subset under renderer_opengl1
 - `fbdae434` 2026-12-19 isnotnullable (Opus 5.5): Phase 1 harness: living doc, THIRD_PARTY.md, CI, benchmark kit with 100 fps frame-by-frame timedemos, golden-image runner and compare
 - `52088b9e` ioquake3 upstream: General tidy-up to Huff_Decompress (fixes #894), the fork point

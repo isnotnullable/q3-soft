@@ -30,13 +30,13 @@ Fifth Floor, Boston, MA  02110-1301  USA
 ** and user clip plane 0), viewport and depth range, polygon offset, back or
 ** front face culling, scissor, perspective-correct texture coordinates and
 ** colours, texture environment MODULATE/REPLACE/DECAL, nearest and bilinear
-** filtering with per-pixel mip selection, REPEAT and CLAMP wrap, alpha test,
+** filtering with mip selection per 2x2 quad, nearest or trilinear between
+** mip levels, REPEAT and CLAMP wrap, alpha test,
 ** every blend factor Quake 3 uses, depth test and write, colour masks,
 ** and glReadPixels for screenshots.
 **
 ** Not yet: stencil (no stencil shadows: cg_shadows 1 blob shadows only),
-** lines and points (r_showtris, r_shownormals draw nothing), trilinear
-** blending between mip levels (the nearest level is used),
+** lines and points (r_showtris, r_shownormals draw nothing),
 ** multitexture (renderer_opengl1 is told there is one texture unit and
 ** draws collapsed stages in two passes, which gives the same picture).
 */
@@ -717,7 +717,7 @@ RASTERIZER
 // the texture a triangle samples, ready for the pixel loop
 typedef struct {
 	const swTexture_t	*tex;
-	qboolean			magLinear, minLinear, mipmap;
+	qboolean			magLinear, minLinear, mipmap, mipLinear;
 } swSampler_t;
 
 static int SW_Wrap( int i, int size, GLenum mode ) {
@@ -734,28 +734,11 @@ static void SW_Fetch( const swLevel_t *l, const swTexture_t *t, int x, int y, fl
 	out[0] = p[0]; out[1] = p[1]; out[2] = p[2]; out[3] = p[3];
 }
 
-/*
-** Sample at (s, t) with lod = log2(texels per pixel at level 0).
-** Result in 0..255 per channel.
-*/
-static void SW_Sample( const swSampler_t *smp, float s, float t, float lod, float *out ) {
-	const swTexture_t	*tex = smp->tex;
-	const swLevel_t		*l;
-	qboolean			linear;
-	int					level = 0;
-	float				u, v;
+// one level, nearest or bilinear
+static void SW_SampleLevel( const swTexture_t *tex, int level, qboolean linear, float s, float t, float *out ) {
+	const swLevel_t	*l = &tex->levels[level];
+	float			u = s * l->width, v = t * l->height;
 
-	if ( lod > 0 && smp->mipmap ) {
-		// nearest mip level (GL_*_MIPMAP_NEAREST; GL_*_MIPMAP_LINEAR is
-		// treated the same for now)
-		level = (int)( lod + 0.5f );
-		if ( level >= tex->numLevels )
-			level = tex->numLevels - 1;
-	}
-	linear = lod > 0 ? smp->minLinear : smp->magLinear;
-	l = &tex->levels[level];
-	u = s * l->width;
-	v = t * l->height;
 	if ( !linear ) {
 		SW_Fetch( l, tex, (int)floorf( u ), (int)floorf( v ), out );
 	} else {
@@ -776,6 +759,40 @@ static void SW_Sample( const swSampler_t *smp, float s, float t, float lod, floa
 			float b = c01[i] + ( c11[i] - c01[i] ) * fx;
 			out[i] = a + ( b - a ) * fy;
 		}
+	}
+}
+
+/*
+** Sample at (s, t) with lod = log2(texels per pixel at level 0), as GL 1.1
+** does: magnification (lod <= 0) uses the mag filter on level 0;
+** minification uses the min filter, on the nearest level (*_MIPMAP_NEAREST)
+** or blending the two levels around lod (*_MIPMAP_LINEAR, trilinear).
+** Result in 0..255 per channel.
+*/
+static void SW_Sample( const swSampler_t *smp, float s, float t, float lod, float *out ) {
+	const swTexture_t	*tex = smp->tex;
+	int					last = tex->numLevels - 1;
+
+	if ( lod <= 0 || !smp->mipmap ) {
+		SW_SampleLevel( tex, 0, lod > 0 ? smp->minLinear : smp->magLinear, s, t, out );
+		return;
+	}
+	if ( !smp->mipLinear ) {
+		int level = (int)( lod + 0.5f );
+		SW_SampleLevel( tex, level > last ? last : level, smp->minLinear, s, t, out );
+		return;
+	}
+	{
+		int		d1 = (int)lod, i;
+		float	f = lod - d1, b[4];
+		if ( d1 >= last ) {
+			SW_SampleLevel( tex, last, smp->minLinear, s, t, out );
+			return;
+		}
+		SW_SampleLevel( tex, d1, smp->minLinear, s, t, out );
+		SW_SampleLevel( tex, d1 + 1, smp->minLinear, s, t, b );
+		for ( i = 0; i < 4; i++ )
+			out[i] += ( b[i] - out[i] ) * f;
 	}
 }
 
@@ -966,16 +983,31 @@ static void SW_RasterTriangle( const swScreenVert_t *v0, const swScreenVert_t *v
 				float s = sq * w, t = tq * w;
 				float tex[4], lod = 0;
 				const swLevel_t *base = &smp->tex->levels[0];
-				// d(s/q)/dx = (dsq/dx - s * dq/dx) / q, in level-0 texels
-				float dsdx = ( dfdx[2] - s * dfdx[1] ) * w * base->width;
-				float dtdx = ( dfdx[3] - t * dfdx[1] ) * w * base->height;
-				float dsdy = ( dfdy[2] - s * dfdy[1] ) * w * base->width;
-				float dtdy = ( dfdy[3] - t * dfdy[1] ) * w * base->height;
-				float rho = MAX( dsdx * dsdx + dtdx * dtdx, dsdy * dsdy + dtdy * dtdy );
-				if ( rho > 1.0f )
-					lod = 0.5f * log2f( rho );
-				else if ( rho < 1.0f )
-					lod = -1;	// magnified
+				// mip level per 2x2 pixel quad, from the differences of the
+				// texture coordinates across the quad, like a GPU (coarse
+				// derivatives): the whole quad samples the same level
+				{
+					float qx = ( x & ~1 ) + 0.5f - p0[0], qy = ( y & ~1 ) + 0.5f - p0[1];
+					float s00, t00, s10, t10, s01, t01, qq, dsdx, dtdx, dsdy, dtdy, rho;
+#define SW_ST_AT( ox, oy, so, to ) \
+					qq = attr[0][1] + dfdx[1] * ( qx + ox ) + dfdy[1] * ( qy + oy ); \
+					qq = qq != 0 ? 1.0f / qq : 0; \
+					so = ( attr[0][2] + dfdx[2] * ( qx + ox ) + dfdy[2] * ( qy + oy ) ) * qq; \
+					to = ( attr[0][3] + dfdx[3] * ( qx + ox ) + dfdy[3] * ( qy + oy ) ) * qq;
+					SW_ST_AT( 0, 0, s00, t00 );
+					SW_ST_AT( 1, 0, s10, t10 );
+					SW_ST_AT( 0, 1, s01, t01 );
+#undef SW_ST_AT
+					dsdx = ( s10 - s00 ) * base->width;
+					dtdx = ( t10 - t00 ) * base->height;
+					dsdy = ( s01 - s00 ) * base->width;
+					dtdy = ( t01 - t00 ) * base->height;
+					rho = MAX( dsdx * dsdx + dtdx * dtdx, dsdy * dsdy + dtdy * dtdy );
+					if ( rho > 1.0f )
+						lod = 0.5f * log2f( rho );
+					else if ( rho < 1.0f )
+						lod = -1;	// magnified
+				}
 				SW_Sample( smp, s, t, lod, tex );
 				switch ( sw.texEnv ) {
 				case GL_REPLACE:
@@ -1105,6 +1137,7 @@ static void SW_SetupSampler( swSampler_t *smp, qboolean *have ) {
 	smp->magLinear = t->magFilter != GL_NEAREST;
 	smp->minLinear = t->minFilter == GL_LINEAR || t->minFilter == GL_LINEAR_MIPMAP_NEAREST || t->minFilter == GL_LINEAR_MIPMAP_LINEAR;
 	smp->mipmap = t->minFilter != GL_NEAREST && t->minFilter != GL_LINEAR && t->numLevels > 1;
+	smp->mipLinear = t->minFilter == GL_NEAREST_MIPMAP_LINEAR || t->minFilter == GL_LINEAR_MIPMAP_LINEAR;
 }
 
 static void SW_DrawTriangle( const swVertex_t *a, const swVertex_t *b, const swVertex_t *c ) {
