@@ -9,7 +9,8 @@ This is the project's one living document: the scope rule, what's done, in
 progress and planned, every change by topic, and a per-commit changelog.
 Every pull request updates it in the same change, and checks README.md, this
 file and every other .md file for stale text. [README.md](README.md) covers
-what this is, game data and the licence;
+what this is, game data and the licence (ioquake3's own README is kept as
+[docs/ioquake3-README.md](docs/ioquake3-README.md));
 [THIRD_PARTY.md](THIRD_PARTY.md) lists every external piece.
 
 ## Contents
@@ -192,6 +193,7 @@ benchmark's per-frame split; they aren't settings.
 Newest first: short hash, date (UTC), author, one line. Commits before the
 fork are ioquake3's own history.
 
+- (this branch) 2026-12-30 isnotnullable (Opus 5.5): README.md is q3-soft's own; ioquake3's README moved to docs/ioquake3-README.md
 - (this branch) 2026-12-24 isnotnullable (Opus 5.5): LICENSE file with the GPL v2 text, so GitHub shows the project's licence (the MIT LICENSE from the first commit was removed: GPL v2 code can't be relicensed)
 - (this branch) 2026-12-19 isnotnullable (Opus 5.5): Phase 1 harness: living doc, THIRD_PARTY.md, CI, benchmark kit with 100 fps frame-by-frame timedemos, golden-image runner and compare
 - `52088b9e` ioquake3 upstream: General tidy-up to Huff_Decompress (fixes #894), the fork point
