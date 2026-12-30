@@ -2650,6 +2650,16 @@ Seed the random number generator, if possible with an OS supplied random seed.
 static void Com_InitRand(void)
 {
 	unsigned int seed;
+	char	*fixed;
+
+	// +set com_seed N on the command line: the same random effects every
+	// run, so test scenes and golden images catch the same moment
+	Com_StartupVariable( "com_seed" );
+	fixed = Cvar_VariableString( "com_seed" );
+	if ( fixed[0] ) {
+		srand( (unsigned)atoi( fixed ) );
+		return;
+	}
 
 	if(Sys_RandomBytes((byte *) &seed, sizeof(seed)))
 		srand(seed);

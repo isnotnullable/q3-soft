@@ -408,6 +408,7 @@ extern	cvar_t	*j_side_axis;
 extern	cvar_t	*j_up_axis;
 
 extern	cvar_t	*cl_timedemo;
+extern	cvar_t	*cl_timedemoMsec;
 extern	cvar_t	*cl_aviFrameRate;
 extern	cvar_t	*cl_aviMotionJpeg;
 
@@ -641,3 +642,14 @@ qboolean CL_VideoRecording( void );
 //
 void CL_WriteDemoMessage ( msg_t *msg, int headerBytes );
 
+//
+// cl_bench.c: benchmark results files (tools/benchmark)
+//
+void CL_Bench_Init( void );
+qboolean CL_Bench_Active( void );
+unsigned long long CL_Bench_Microseconds( void );
+void CL_Bench_Stage( unsigned long long us );
+void CL_Bench_Frame( void );
+void CL_Bench_BeforeEndFrame( void );
+void CL_Bench_Done( int frames, int msec );
+void CL_Bench_Disconnect( void );

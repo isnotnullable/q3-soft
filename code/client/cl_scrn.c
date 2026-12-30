@@ -558,6 +558,7 @@ text to the screen.
 */
 void SCR_UpdateScreen( void ) {
 	static int	recursive;
+	unsigned long long	bench_start = CL_Bench_Microseconds();
 
 	if ( !scr_initialized ) {
 		return;				// not initialized yet
@@ -582,13 +583,16 @@ void SCR_UpdateScreen( void ) {
 			SCR_DrawScreenField( STEREO_CENTER );
 		}
 
+		CL_Bench_BeforeEndFrame();
+
 		if ( com_speeds->integer ) {
 			re.EndFrame( &time_frontend, &time_backend );
 		} else {
 			re.EndFrame( NULL, NULL );
 		}
 	}
-	
+
+	CL_Bench_Stage( CL_Bench_Microseconds() - bench_start );
 	recursive = 0;
 }
 

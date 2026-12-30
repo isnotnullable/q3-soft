@@ -1,0 +1,12 @@
+// A scene: copy to <name>.cfg, then fill in the map and view from your own game.
+// Find the spot in game with /devmap <map>, walk there, and type /viewpos:
+// it prints x y z yaw for setviewpos. Scenes must not depend on anything random.
+exec scenes/_start.cfg
+devmap q3dm1
+waitready
+wait 100
+setviewpos 0 0 0 0
+wait 50
+screenshot
+wait 5
+quit
