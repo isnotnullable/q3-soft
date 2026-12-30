@@ -80,6 +80,13 @@ jobs:
   macos:
     name: macOS ARM64
     runs-on: macos-15
+    # GitHub's hosted macOS ARM64 runners are short of capacity: in December
+    # 2026 this job was cancelled unstarted ("not acquired by Runner ... after
+    # multiple attempts") while every other job passed. It still builds on
+    # every push when a runner is free, but a missing runner no longer marks
+    # the whole run failed. A real build error still shows red on this job.
+    continue-on-error: true
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@v4
     - name: Compile

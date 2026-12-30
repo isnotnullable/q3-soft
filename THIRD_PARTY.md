@@ -1,7 +1,8 @@
 # Third-party code
 
 Every external piece in this repository and its licence. q3-soft as a whole is
-GPL v2 (see [COPYING.txt](COPYING.txt)). Add a row whenever code from
+GPL v2 (see [LICENSE](LICENSE), the same text as ioquake3's
+[COPYING.txt](COPYING.txt)). Add a row whenever code from
 somewhere else comes in, in the same change.
 
 | Piece | Where | Licence | Notes |
