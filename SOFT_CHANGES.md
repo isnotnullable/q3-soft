@@ -43,38 +43,73 @@ sampling, for example) is an option, off by default.
 
 ## Status
 
+As of 2026-12-30.
+
 ### Done
 
-- Nothing merged yet.
+- **Phase 1, repository and harness**
+  ([PR #1](https://github.com/isnotnullable/q3-soft/pull/1)):
+  - fork set-up, this document, the GPL v2 `LICENSE`, and q3-soft's own README
+  - CI on Linux x64, Windows x64 (MSVC, MinGW) and macOS ARM64
+  - the benchmark kit with 100-fps frame-by-frame timedemos, and the
+    golden-image runner and compare
+- **Phase 2, non-GL window**
+  ([PR #2](https://github.com/isnotnullable/q3-soft/pull/2)): `renderer_soft`
+  opens a window with no GL context, presents a 32-bit frame, and draws
+  through a software GL 1.1 subset under `renderer_opengl1`'s unchanged code.
+  Menus and the console work.
+- **Phase 3, reference rasterizer, the part that can be checked without game
+  data** ([PR #2](https://github.com/isnotnullable/q3-soft/pull/2)):
+  - gamma and overbright as GL1 does them
+  - mip level per 2x2 quad, and trilinear filtering
+  - an 8-bit stencil buffer (`cg_shadows 2`)
+  - lines, points and polygon mode line (`r_showtris`)
+  - fixes from the first code review
+  - `swgl_test`, which checks 11 scenes against Mesa llvmpipe in CI; all
+    pass
+- Launch batch files for Windows (`tools/launch`).
 
 ### In progress
 
-- **Phase 1, repository and harness** (branch `phase1-harness`): fork set-up,
-  this document, CI for Windows x64, Linux x64 and macOS ARM64, the
-  benchmark kit and golden-image tests working with `renderer_opengl1`.
-- **Phase 2, non-GL window** (branch `phase2-window`): `renderer_soft` opens a
-  window with no GL context, presents a 32-bit frame and draws 2D.
+- **Phase 3, checked on real game data.** No Quake 3 data is in this
+  repository or on the build machines. The world, models, sky, fog, flares
+  and marks already go through the software path, but they haven't been
+  compared with GL1 on real maps. The next step is a golden-image run and a
+  benchmark on M's own copy (see the Plan).
 
 ### Open pull requests
 
-- None yet: the GitHub repository is being created.
+- None.
 
 ## Plan
 
 Each phase ends with golden-image comparisons and a benchmark run recorded
 here.
 
-1. **Repository and harness.** ioquake3 fork, CMake builds and CI on
-   Windows x64, Linux x64, macOS ARM64, this document, the conventions, the
-   benchmark kit and the golden-image runner working with GL1 first, so the
-   reference pictures and fps exist before any software code.
-2. **Non-GL window and present.** `cl_renderer soft` opens a window without
-   GL, clears, draws `DrawStretchPic` quads: menus and console work.
-3. **Single-threaded reference rasterizer** in plain C: perspective-correct
-   texcoords and colour, depth test and write, every blend mode, alpha test,
-   cull, depth range and bias, clamp and repeat, bilinear and mips. World,
-   models, sky, fog, flares and marks through the GL1 front end, one stage at
-   a time. Goal: matches GL1 in every scene within the golden tolerance.
+1. ~~**Repository and harness.**~~ Done (PR #1). ioquake3 fork, CMake
+   builds and CI, this document, the conventions, the benchmark kit and the
+   golden-image runner, working with GL1.
+2. ~~**Non-GL window and present.**~~ Done (PR #2). `cl_renderer soft` opens
+   a window without GL, and menus and the console work.
+3. **Single-threaded reference rasterizer** in plain C. Goal: it matches GL1
+   in every scene within the golden tolerance.
+   - Done (PR #2):
+     - perspective-correct texcoords and colour
+     - depth test and write, every blend mode, alpha test, cull, depth range
+       and bias, clamp and repeat
+     - nearest, bilinear and trilinear filtering with mips per 2x2 quad
+     - stencil, lines, and gamma and overbright as GL1 does them
+     - `swgl_test`, which checks all of these against a real GL in CI
+   - Left:
+     1. **Golden images on real data.** Run `tools/scenes/run-golden.ps1` on
+        M's machine with their own `baseq3`, using the demo frames of
+        `demo four` plus the shader-feature scenes (`viewpos` coordinates to
+        be picked there), then fix what differs. Expected suspects: fog,
+        flares (depth read-back), sky, `r_dynamiclight` passes, video
+        textures.
+     2. **First benchmark on real data:** software against GL1 and GL1 on
+        llvmpipe, recorded here with `charts.py`. Being slow is expected
+        here (one thread, plain C); this run is the baseline for phase 4.
 4. **Threaded tiles.** quake2-modern's thread pool; parallel setup and
    binning; per-tile raster replayed in submission order; parallel present.
    Goal: near-linear scaling to 8 cores.
@@ -93,8 +128,9 @@ desktop with bilinear filtering, and always faster than GL1 on llvmpipe on
 the same machine.
 
 Working decisions (confirm or change): fork of ioquake3; Windows x64 first
-with Linux x64 and macOS ARM64 in CI; blob shadows only (`cg_shadows 1`, no
-stencil); strict GL1 parity, with point sampling as a later option.
+with Linux x64 and macOS ARM64 in CI; blob shadows (`cg_shadows 1`) as the
+default, with stencil volume shadows (`cg_shadows 2`) also working since
+Phase 3; strict GL1 parity, with point sampling as a later option.
 
 ## Building
 
@@ -112,12 +148,16 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-The game, renderers and game modules land in `build/Release`. Copy your own
+The game, renderers and game modules land in `build/Release`. To launch it
+with a chosen renderer on Windows, copy the batch files from
+[tools/launch](tools/launch/README.md) (`q3-soft.bat`, `q3-opengl1.bat`,
+`q3-opengl2.bat`) next to `ioquake3.exe`. Copy your own
 `baseq3\pak0.pk3` to `pak8.pk3` into `build\Release\baseq3\` (or set
 `fs_basepath` to your Quake 3 folder) to play or test.
 
 CI (`.github/workflows/build.yml`) builds Linux x64, Windows x64 (MSVC and
-MinGW) and macOS ARM64 on every push and pull request.
+MinGW) and macOS ARM64 on every push and pull request, and on Linux runs
+`swgl_test` against Mesa llvmpipe (see [Software renderer](#software-renderer)).
 
 ## Benchmarks
 
@@ -153,7 +193,104 @@ rasterizer that takes the `tess` arrays and the stage state (`GLS_*` bits).
 Later phases bin triangles into screen tiles and rasterize tiles on every
 core, in submission order.
 
-Nothing is built yet; phase 2 starts with the window.
+**Phase 2 (branch `phase2-window`): the window and 2D work.** `renderer_soft`
+is built from `renderer_opengl1`'s own sources plus two new files, so the
+front end and back end are id's code unchanged:
+
+- `code/sdl/sdl_swimp.c` takes the place of `sdl_glimp.c`: an SDL window with
+  no GL context, and each frame copied into the window's own surface
+  (`SDL_UpdateWindowSurface`). No OpenGL library is linked or loaded (macOS:
+  the OpenGL framework is left out of the link).
+- `code/renderersoft/sw_gl.c` is the GL 1.1 subset that renderer calls,
+  in plain C on one thread: matrices, vertex arrays and immediate mode,
+  clipping (frustum and user clip plane 0), viewport and depth range,
+  polygon offset, culling, scissor, perspective-correct texcoords and
+  colours, texture environments, nearest and bilinear filtering with
+  per-pixel mip selection, repeat and clamp, alpha test, every blend factor,
+  depth test and write, colour masks, and `glReadPixels` for screenshots.
+  `renderer_opengl1` is told there is one texture unit, so collapsed stages
+  are drawn in two passes, which gives the same picture.
+
+Not yet in Phase 2: stencil (blob shadows only), and lines and points
+(`r_showtris` drew nothing); both came in Phase 3, below. The world, models, sky and fog already go through this path,
+as a reference that is correct before it is fast.
+
+**Phase 3 (branch `phase3-reference`), in progress:**
+
+- **Gamma and overbright as GL1 does them.** GL1 sets a hardware gamma ramp
+  for `r_gamma` and, in fullscreen only, for overbright lighting
+  (`R_SetColorMappings`), and applies the same table to its screenshots.
+  `renderer_soft` reports gamma support the same way and applies the ramp
+  while copying each frame to the window, so the picture matches GL1's in
+  windowed and fullscreen modes (`r_ignorehwgamma 1` turns it off, as in
+  GL1).
+- **Mip level per 2x2 pixel quad**, from the texture coordinate differences
+  across the quad, like a GPU; and **trilinear** filtering
+  (`GL_LINEAR_MIPMAP_LINEAR`), blending the two levels around the computed
+  level.
+- **8-bit stencil buffer** (branch `phase3-stencil`): every stencil function
+  with reference and value mask, the write mask, `KEEP`/`ZERO`/`REPLACE`/
+  `INCR`/`DECR`/`INVERT` (saturating), stencil clears under the scissor, and
+  GL's fragment order (alpha, stencil, depth; the fail and depth-fail ops run
+  on discarded fragments, and with colour writes off). `renderer_soft` now
+  reports 8 stencil bits (0 with `r_stencilbits 0`), so `cg_shadows 2` volume
+  shadows and `r_measureOverdraw` (stencil read-back) work as in GL1.
+- **Lines and points of width 1** (branch `phase3-stencil`): `GL_LINES`,
+  `GL_LINE_STRIP`, `GL_LINE_LOOP` and `GL_POINTS`, clipped to the frustum and
+  user plane, drawn by a diamond-exit-style rule with depth, colour and
+  texture interpolated, and `glPolygonMode GL_LINE` (outlines without the
+  inner diagonals of quads), so `r_showtris` and `r_shownormals` draw.
+  `glLineWidth` other than 1 is ignored.
+- **Conformance test, `swgl_test`** (`-DBUILD_SWGL_TEST=ON`): draws 11 scenes
+  from generated textures and geometry (no game data) with exactly the same
+  GL calls, once through the software subset and once through a real OpenGL,
+  and `tools/scenes/compare.py` compares them. CI runs it on Mesa llvmpipe on
+  every push. Current results against llvmpipe at 320x240:
+
+  | Scene | What it covers | PSNR | Pixels off > 8/255 |
+  |---|---|---|---|
+  | floor | perspective, mipmaps (`LINEAR_MIPMAP_NEAREST`), repeat | 64.7 dB | 0% |
+  | trilinear | `LINEAR_MIPMAP_LINEAR` | 56.7 dB | 0% |
+  | blend | the 12 blend modes Quake 3 shaders use | 51.6 dB | 0.04% |
+  | alphatest | `GT0`, `LT128`, `GE128` | exact | 0% |
+  | multipass | texture, lightmap with depth `EQUAL` and `DST_COLOR ZERO`, additive pass | 64.7 dB | 0% |
+  | polyoffset | decal with GL1's polygon offset on a slanted wall | 64.6 dB | 0% |
+  | cullcliprange | front/back culling, user clip plane, depth range hack, scissor | 69.0 dB | 0% |
+  | wrapfilter | nearest/linear magnification, repeat/clamp, vertex colours | 64.0 dB | 0% |
+  | stencil | shadow volumes: `INCR`/`DECR` with front/back culling, colour and depth writes off, then `NOTEQUAL 0` darkening | 53.8 dB | 0.009% |
+  | stencilops | `REPLACE`, `INVERT`, `INCR`/`DECR` saturation, `ZERO` on fail, depth-fail op, write and value masks, scissored stencil clear, all 8 functions | 54.3 dB | 0% |
+  | lines | line list, strip, loop and points over textured geometry with depth test, through the near plane and off screen; polygon mode line | 48.8 dB | 0.007% |
+
+  Per-pixel mip selection (the first try) failed the floor scene at 43 dB
+  with 0.7% of pixels off along mip boundaries; per-quad selection fixed it.
+
+First check, with a stub game folder of our own (no Quake 3 data), 640x480,
+against `renderer_opengl1` on Mesa llvmpipe: the menu screen matches at
+46.7 dB PSNR with 0.012% of pixels off by more than 8/255; the console
+screen differs only in console text that isn't the same in the two runs
+(each run's log names its renderer) and the blinking cursor.
+
+## Fixes from the first code review
+
+A read-only review of phases 1 to 3 found, and this branch fixes:
+
+- `bench_quit 1` quit as soon as the demo started (`demo` disconnects
+  first); now a benchmark is armed only after that, and quits when the demo
+  ends or fails.
+- `com_seed` was read before the command line was parsed, so it never took
+  effect; it is now applied right after.
+- The rasterizer could reverse a triangle's attribute gradients when two
+  vertices had nearly the same depth (a leftover orientation check; the
+  gradients were already right for either winding): wrong depth and
+  texturing on single triangles. The check is gone.
+- `haveClampToEdge` wasn't set, so GL1's code pulled sky texture
+  coordinates in by half a texel, unlike real GL1.
+- `waitready` could hold the console forever if a map didn't load; it now
+  gives up after about 300 frames disconnected.
+- `run-golden.sh` broke on paths with spaces; `charts.py` showed the build
+  year instead of its git hash.
+- Smaller GL details: deleting the bound texture unbinds it, and a depth
+  clear honours the depth mask.
 
 ## New cvars and commands
 
@@ -166,6 +303,7 @@ Nothing is built yet; phase 2 starts with the window.
 | `cl_timedemoMsec` | 50 | Game time each timedemo frame advances; 10 gives 100 frames a game second |
 | `com_seed` | empty | Fixed random seed, set on the command line |
 | `waitready` | command | Holds a script until the map is in and the game is drawing |
+| `cl_renderer soft` | | Chooses the software renderer (`renderer_soft`) |
 
 `r_bench_present_ms` and `r_bench_jobs_ms` are set by the renderers for the
 benchmark's per-frame split; they aren't settings.
@@ -173,7 +311,8 @@ benchmark's per-frame split; they aren't settings.
 ## Conventions
 
 - **Privacy:** no personal name or email in commits, files or metadata.
-  Commits use `368814922+isnotnullable@users.noreply.github.com`.
+  Commits use `368814922+isnotnullable@users.noreply.github.com`. The owner
+  is referred to only as **M** in docs, commits and pull requests.
 - **Authors:** the owner's own changes are `isnotnullable`; AI-made commits
   are `isnotnullable (<model> <version>)`, for example
   `isnotnullable (Opus 5.5)`.
@@ -193,8 +332,12 @@ benchmark's per-frame split; they aren't settings.
 Newest first: short hash, date (UTC), author, one line. Commits before the
 fork are ioquake3's own history.
 
-- (this branch) 2026-12-30 isnotnullable (Opus 5.5): CI: a macOS ARM64 job that gets no runner no longer fails the whole run
-- (this branch) 2026-12-30 isnotnullable (Opus 5.5): README.md is q3-soft's own; ioquake3's README moved to docs/ioquake3-README.md
-- (this branch) 2026-12-24 isnotnullable (Opus 5.5): LICENSE file with the GPL v2 text, so GitHub shows the project's licence (the MIT LICENSE from the first commit was removed: GPL v2 code can't be relicensed)
-- (this branch) 2026-12-19 isnotnullable (Opus 5.5): Phase 1 harness: living doc, THIRD_PARTY.md, CI, benchmark kit with 100 fps frame-by-frame timedemos, golden-image runner and compare
+- 2026-12-30 isnotnullable (Opus 5.5): CI: a macOS ARM64 job that gets no runner no longer fails the whole run
+- 2026-12-30 isnotnullable (Opus 5.5): README.md is q3-soft's own; ioquake3's README moved to docs/ioquake3-README.md
+- 2026-12-24 isnotnullable (Opus 5.5): Fixes from the code review (bench_quit, com_seed, gradient flip, sky clamp, waitready, scripts) and launch batch files
+- 2026-12-24 isnotnullable (Opus 5.5): 8-bit stencil buffer (cg_shadows 2, r_measureOverdraw), lines, points and polygon mode line, three new swgl_test scenes
+- 2026-12-24 isnotnullable (Opus 5.5): Phase 3: gamma and overbright like GL1, per-quad mips, trilinear, swgl_test conformance test in CI
+- 2026-12-24 isnotnullable (Opus 5.5): LICENSE file with the GPL v2 text, so GitHub shows the project's licence (the MIT LICENSE from the first commit was removed: GPL v2 code can't be relicensed)
+- 2026-12-19 isnotnullable (Opus 5.5): Phase 2: renderer_soft, a window with no GL and a software GL 1.1 subset under renderer_opengl1
+- `fbdae434` 2026-12-19 isnotnullable (Opus 5.5): Phase 1 harness: living doc, THIRD_PARTY.md, CI, benchmark kit with 100 fps frame-by-frame timedemos, golden-image runner and compare
 - `52088b9e` ioquake3 upstream: General tidy-up to Huff_Decompress (fixes #894), the fork point

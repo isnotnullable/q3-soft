@@ -9,7 +9,9 @@ Useful in VMs, on remote desktops, on CI machines and as a deterministic
 reference picture for testing other renderers.
 
 **Status:** early. The benchmark and golden-image harness work with the
-OpenGL 1 renderer; the software renderer is being built. What's done, in
+OpenGL 1 renderer. The software renderer opens its own window with no GPU
+and draws menus and the console; the 3D view goes through the same plain C
+reference path and is being checked against OpenGL 1 next. What's done, in
 progress and planned, and every change, is in
 [SOFT_CHANGES.md](SOFT_CHANGES.md), the project's one living document.
 
@@ -28,10 +30,12 @@ progress and planned, and every change, is in
 
 ## Running
 
-Build it (above), copy your own Quake 3 data into `build/Release/baseq3/`,
-and start the game with the software renderer:
-`ioquake3 +set cl_renderer soft` (OpenGL 1, the reference picture:
-`+set cl_renderer opengl1`).
+Build it (above) and copy your own Quake 3 data into
+`build/Release/baseq3/`. Then start the game:
+- **On Windows:** use one of the batch files in
+  [tools/launch](tools/launch/README.md). `q3-soft.bat` starts the software
+  renderer, and `q3-opengl1.bat` starts the OpenGL 1 reference.
+- **On any system:** run `ioquake3 +set cl_renderer soft`.
 
 ## Based on ioquake3
 

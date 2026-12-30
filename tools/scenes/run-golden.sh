@@ -26,14 +26,14 @@ home=$(mktemp -d)
 mkdir -p "$out" "$home/baseq3/scenes"
 cp "$here"/*.cfg "$home/baseq3/scenes/"
 export LIBGL_ALWAYS_SOFTWARE=1
-common="+set fs_basepath $game +set fs_homepath $home +set r_mode -1 \
- +set r_customwidth $W +set r_customheight $H +set r_fullscreen 0 \
- +set s_initsound 0 +set com_introplayed 1 +set in_nograb 1 +set com_seed 1 \
- +set r_dynamiclight 1 +set r_flares 0 +set r_swapInterval 0 +set com_maxfps 0"
-run() {	# renderer, log name, extra args
+run() {	# renderer, log name, extra args (paths may contain spaces)
 	ref=$1; log=$2; shift 2
 	timeout 600 xvfb-run -a -s "-screen 0 ${W}x${H}x24" "$game/ioquake3" \
-		$common +set cl_renderer "$ref" "$@" > "$out/$log-$ref.log" 2>&1 || true
+		+set fs_basepath "$game" +set fs_homepath "$home" +set r_mode -1 \
+		+set r_customwidth "$W" +set r_customheight "$H" +set r_fullscreen 0 \
+		+set s_initsound 0 +set com_introplayed 1 +set in_nograb 1 +set com_seed 1 \
+		+set r_dynamiclight 1 +set r_flares 0 +set r_swapInterval 0 +set com_maxfps 0 \
+		+set cl_renderer "$ref" "$@" > "$out/$log-$ref.log" 2>&1 || true
 }
 for ref in $refs; do
 	mkdir -p "$out/$ref"

@@ -1093,6 +1093,7 @@ void CL_PlayDemo_f( void ) {
 	Q_strncpyz( arg, Cmd_Argv(1), sizeof( arg ) );
 	
 	CL_Disconnect( qtrue );
+	CL_Bench_Arm();		// from here on, the end of the demo or a failure ends a benchmark
 
 	// check for an extension .DEMOEXT_?? (?? is protocol)
 	ext_test = strrchr(arg, '.');

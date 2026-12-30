@@ -13,11 +13,23 @@ jobs:
     - name: Install Dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y libsdl2-dev ninja-build
+        sudo apt-get install -y libsdl2-dev ninja-build xvfb libgl1-mesa-dri
     - name: Compile
       run: |
-        cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SWGL_TEST=ON
         cmake --build build
+    - name: Software GL against Mesa llvmpipe
+      run: |
+        mkdir -p swgl/soft swgl/gl
+        build/Release/swgl_test swgl/soft soft
+        LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 640x480x24" build/Release/swgl_test swgl/gl gl
+        python3 tools/scenes/compare.py swgl/gl swgl/soft swgl/diff
+    - name: Upload conformance pictures
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: swgl-conformance
+        path: swgl/
     - name: Check tools
       run: |
         python3 -m py_compile tools/benchmark/charts.py tools/scenes/compare.py

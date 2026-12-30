@@ -2650,16 +2650,6 @@ Seed the random number generator, if possible with an OS supplied random seed.
 static void Com_InitRand(void)
 {
 	unsigned int seed;
-	char	*fixed;
-
-	// +set com_seed N on the command line: the same random effects every
-	// run, so test scenes and golden images catch the same moment
-	Com_StartupVariable( "com_seed" );
-	fixed = Cvar_VariableString( "com_seed" );
-	if ( fixed[0] ) {
-		srand( (unsigned)atoi( fixed ) );
-		return;
-	}
 
 	if(Sys_RandomBytes((byte *) &seed, sizeof(seed)))
 		srand(seed);
@@ -2705,6 +2695,12 @@ void Com_Init( char *commandLine ) {
 
 	// override anything from the config files with command line args
 	Com_StartupVariable( NULL );
+
+	// +set com_seed N on the command line: the same random effects every
+	// run, so test scenes and golden images catch the same moment (read
+	// here, once the command line has been parsed)
+	if ( Cvar_VariableString( "com_seed" )[0] )
+		srand( (unsigned)Cvar_VariableIntegerValue( "com_seed" ) );
 
 	Com_InitZoneMemory();
 	Cmd_Init ();
